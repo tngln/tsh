@@ -370,7 +370,7 @@ impl Command for HelpCommand {
                 None,
                 "list command names only",
             )])
-            .with_examples(vec!["help", "help pwd", "help --list"])
+            .with_examples(vec!["help", "help pwd", "help --list", "help --json"])
     }
 
     fn run(&self, ctx: &mut CommandContext<'_>) -> Result<CommandOutcome, String> {
@@ -394,9 +394,34 @@ impl Command for HelpCommand {
                 .get(command_name)
                 .ok_or_else(|| format!("unknown builtin '{command_name}'"))?;
             let signature = command.signature();
+
+            if ctx.output_mode != OutputMode::Text {
+                let mut root = OutputRecord::new();
+                root.insert("command".to_string(), command_schema_value(&signature));
+                return Ok(CommandOutcome::Continue(Output::Value(OutputValue::from(
+                    root,
+                ))));
+            }
+
             return Ok(CommandOutcome::Continue(Output::text(format!(
                 "{}\n",
                 render_command_help(&signature)
+            ))));
+        }
+
+        if ctx.output_mode != OutputMode::Text {
+            let commands = ctx
+                .registry
+                .signatures()
+                .into_iter()
+                .map(|signature| command_schema_value(&signature))
+                .collect::<Vec<_>>();
+
+            let mut root = OutputRecord::new();
+            root.insert("commands".to_string(), OutputValue::from(commands));
+
+            return Ok(CommandOutcome::Continue(Output::Value(OutputValue::from(
+                root,
             ))));
         }
 
@@ -524,6 +549,93 @@ fn arg_type_label(kind: &ArgType) -> String {
     }
 }
 
+fn command_schema_value(signature: &CommandSignature) -> OutputValue {
+    let mut command = OutputRecord::new();
+    command.insert("name".to_string(), OutputValue::from(signature.name));
+    command.insert(
+        "description".to_string(),
+        OutputValue::from(signature.description),
+    );
+    command.insert(
+        "positional".to_string(),
+        OutputValue::from(
+            signature
+                .positionals
+                .iter()
+                .map(positional_schema_value)
+                .collect::<Vec<_>>(),
+        ),
+    );
+    command.insert(
+        "flags".to_string(),
+        OutputValue::from(
+            signature
+                .flags
+                .iter()
+                .map(flag_schema_value)
+                .collect::<Vec<_>>(),
+        ),
+    );
+    command.insert(
+        "examples".to_string(),
+        OutputValue::from(
+            signature
+                .examples
+                .iter()
+                .map(|example| OutputValue::from(*example))
+                .collect::<Vec<_>>(),
+        ),
+    );
+
+    OutputValue::from(command)
+}
+
+fn positional_schema_value(positional: &PositionalArg) -> OutputValue {
+    let mut schema = OutputRecord::new();
+    schema.insert("name".to_string(), OutputValue::from(positional.name));
+    schema.insert(
+        "type".to_string(),
+        OutputValue::from(arg_type_label(&positional.kind)),
+    );
+    schema.insert(
+        "required".to_string(),
+        OutputValue::from(positional.required),
+    );
+    schema.insert(
+        "variadic".to_string(),
+        OutputValue::from(positional.variadic),
+    );
+    schema.insert(
+        "description".to_string(),
+        OutputValue::from(positional.description),
+    );
+    OutputValue::from(schema)
+}
+
+fn flag_schema_value(flag: &FlagArg) -> OutputValue {
+    let mut schema = OutputRecord::new();
+    schema.insert("long".to_string(), OutputValue::from(flag.long));
+    schema.insert(
+        "short".to_string(),
+        match flag.short {
+            Some(value) => OutputValue::from(value.to_string()),
+            None => OutputValue::Null,
+        },
+    );
+    schema.insert(
+        "type".to_string(),
+        OutputValue::from(match &flag.kind {
+            FlagKind::Switch => "Bool".to_string(),
+            FlagKind::Value(kind) => arg_type_label(kind),
+        }),
+    );
+    schema.insert(
+        "description".to_string(),
+        OutputValue::from(flag.description),
+    );
+    OutputValue::from(schema)
+}
+
 fn which_output(command: &str, registry: &CommandRegistry, policy: &CapabilityPolicy) -> String {
     if registry.get(command).is_some() {
         return format!("{command}: builtin");
@@ -617,6 +729,73 @@ mod tests {
                 assert_eq!(text, "/\n");
             }
             _ => panic!("pwd should execute through the new command registry"),
+        }
+    }
+
+    #[test]
+    fn exports_help_schema_in_json_mode() {
+        let workspace_root = std::env::current_dir()
+            .expect("current directory should be available")
+            .canonicalize()
+            .expect("current directory should canonicalize");
+        let policy = crate::capability::CapabilityPolicy::from_env(workspace_root.clone());
+        let mut cwd = workspace_root;
+        let command = ParsedCommand {
+            program: "help".to_string(),
+            args: vec!["--json".to_string()],
+        };
+
+        let outcome = execute(&command, &mut cwd, &policy, OutputMode::Text)
+            .expect("help should execute successfully");
+
+        match outcome {
+            BuiltinOutcome::Executed {
+                outcome: CommandOutcome::Continue(Output::Value(schema)),
+                output_mode,
+            } => {
+                assert_eq!(output_mode, OutputMode::Json);
+                let rendered = Output::Value(schema)
+                    .render(OutputMode::Json)
+                    .expect("schema should render")
+                    .expect("schema should produce json");
+                assert!(rendered.contains("\"commands\""));
+                assert!(rendered.contains("\"name\": \"pwd\""));
+                assert!(rendered.contains("\"flags\""));
+            }
+            _ => panic!("help should export a structured schema in json mode"),
+        }
+    }
+
+    #[test]
+    fn exports_single_command_help_schema_in_xml_mode() {
+        let workspace_root = std::env::current_dir()
+            .expect("current directory should be available")
+            .canonicalize()
+            .expect("current directory should canonicalize");
+        let policy = crate::capability::CapabilityPolicy::from_env(workspace_root.clone());
+        let mut cwd = workspace_root;
+        let command = ParsedCommand {
+            program: "help".to_string(),
+            args: vec!["pwd".to_string(), "--xml".to_string()],
+        };
+
+        let outcome = execute(&command, &mut cwd, &policy, OutputMode::Text)
+            .expect("help should execute successfully");
+
+        match outcome {
+            BuiltinOutcome::Executed {
+                outcome: CommandOutcome::Continue(Output::Value(schema)),
+                output_mode,
+            } => {
+                assert_eq!(output_mode, OutputMode::Xml);
+                let rendered = Output::Value(schema)
+                    .render(OutputMode::Xml)
+                    .expect("schema should render")
+                    .expect("schema should produce xml");
+                assert!(rendered.contains("<command>"));
+                assert!(rendered.contains("<name>pwd</name>"));
+            }
+            _ => panic!("help should export a single command schema in xml mode"),
         }
     }
 }

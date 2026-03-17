@@ -121,7 +121,7 @@
     - 单测覆盖转义、空字符串、未闭合引号
     - 集成测试覆盖带 `--json` 的命令解析
 
-- [ ] `T1.6` 建立帮助系统与命令 schema 导出基础
+- [x] `T1.6` 建立帮助系统与命令 schema 导出基础
   - Priority: `P1`
   - Deliverables: `framework / command`, `tests / docs integration`
   - Goal: 让 `help` 成为命令签名、示例和全局输出协议的统一入口。

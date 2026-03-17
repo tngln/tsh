@@ -42,6 +42,8 @@ pub enum OutputValue {
     Bool(bool),
     Integer(i64),
     String(String),
+    Array(Vec<OutputValue>),
+    Object(BTreeMap<String, OutputValue>),
 }
 
 impl OutputValue {
@@ -51,6 +53,7 @@ impl OutputValue {
             Self::Bool(value) => value.to_string(),
             Self::Integer(value) => value.to_string(),
             Self::String(value) => value.clone(),
+            Self::Array(_) | Self::Object(_) => serde_json::to_string(self).unwrap_or_default(),
         }
     }
 }
@@ -79,6 +82,18 @@ impl From<bool> for OutputValue {
     }
 }
 
+impl From<Vec<OutputValue>> for OutputValue {
+    fn from(value: Vec<OutputValue>) -> Self {
+        Self::Array(value)
+    }
+}
+
+impl From<BTreeMap<String, OutputValue>> for OutputValue {
+    fn from(value: BTreeMap<String, OutputValue>) -> Self {
+        Self::Object(value)
+    }
+}
+
 pub type OutputRecord = BTreeMap<String, OutputValue>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +101,7 @@ pub enum Output {
     Text(String),
     Table(Vec<OutputRecord>),
     Lines(Vec<OutputRecord>),
+    Value(OutputValue),
     Nothing,
 }
 
@@ -107,6 +123,7 @@ impl Output {
             Self::Text(text) => Some(text.clone()),
             Self::Table(rows) => render_table(rows).map(with_trailing_newline),
             Self::Lines(lines) => render_lines(lines).map(with_trailing_newline),
+            Self::Value(value) => Some(with_trailing_newline(value.as_display_text())),
             Self::Nothing => None,
         }
     }
@@ -118,6 +135,8 @@ impl Output {
             Self::Table(rows) => serde_json::to_string_pretty(rows)
                 .map_err(|error| format!("failed to serialize JSON output: {error}"))?,
             Self::Lines(lines) => serde_json::to_string_pretty(lines)
+                .map_err(|error| format!("failed to serialize JSON output: {error}"))?,
+            Self::Value(value) => serde_json::to_string_pretty(value)
                 .map_err(|error| format!("failed to serialize JSON output: {error}"))?,
             Self::Nothing => "{}".to_string(),
         };
@@ -137,6 +156,7 @@ impl Output {
             Self::Text(text) => write_text_element(&mut writer, "text", text)?,
             Self::Table(rows) => write_records(&mut writer, "rows", "row", rows)?,
             Self::Lines(lines) => write_records(&mut writer, "lines", "line", lines)?,
+            Self::Value(value) => write_root_value(&mut writer, value)?,
             Self::Nothing => {}
         }
 
@@ -260,12 +280,54 @@ fn write_records(
     for record in records {
         write_start(writer, item_name)?;
         for (key, value) in record {
-            write_text_element(writer, key, &value.as_display_text())?;
+            write_value(writer, key, value)?;
         }
         write_end(writer, item_name)?;
     }
 
     write_end(writer, container_name)
+}
+
+fn write_value(
+    writer: &mut Writer<Cursor<Vec<u8>>>,
+    name: &str,
+    value: &OutputValue,
+) -> Result<(), String> {
+    match value {
+        OutputValue::Null => write_text_element(writer, name, ""),
+        OutputValue::Bool(_) | OutputValue::Integer(_) | OutputValue::String(_) => {
+            write_text_element(writer, name, &value.as_display_text())
+        }
+        OutputValue::Array(items) => {
+            write_start(writer, name)?;
+            for item in items {
+                write_value(writer, "item", item)?;
+            }
+            write_end(writer, name)
+        }
+        OutputValue::Object(fields) => {
+            write_start(writer, name)?;
+            for (key, field_value) in fields {
+                write_value(writer, key, field_value)?;
+            }
+            write_end(writer, name)
+        }
+    }
+}
+
+fn write_root_value(
+    writer: &mut Writer<Cursor<Vec<u8>>>,
+    value: &OutputValue,
+) -> Result<(), String> {
+    match value {
+        OutputValue::Object(fields) => {
+            for (key, field_value) in fields {
+                write_value(writer, key, field_value)?;
+            }
+            Ok(())
+        }
+        other => write_value(writer, "value", other),
+    }
 }
 
 fn write_text_element(
@@ -302,6 +364,7 @@ fn with_trailing_newline(mut value: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Output, OutputMode, OutputRecord, OutputValue};
+    use std::collections::BTreeMap;
 
     #[test]
     fn parses_output_mode_from_known_values() {
@@ -376,5 +439,39 @@ mod tests {
                 .expect("nothing xml render should succeed"),
             Some("<result/>\n".to_string())
         );
+    }
+
+    #[test]
+    fn renders_nested_structured_values() {
+        let mut inner = BTreeMap::new();
+        inner.insert("name".to_string(), OutputValue::from("pwd"));
+        inner.insert(
+            "examples".to_string(),
+            OutputValue::from(vec![
+                OutputValue::from("pwd"),
+                OutputValue::from("pwd --json"),
+            ]),
+        );
+
+        let mut outer = BTreeMap::new();
+        outer.insert(
+            "commands".to_string(),
+            OutputValue::from(vec![OutputValue::from(inner)]),
+        );
+
+        let output = Output::Value(OutputValue::from(outer));
+        let json = output
+            .render(OutputMode::Json)
+            .expect("json render should succeed")
+            .expect("structured value should produce json");
+        assert!(json.contains("\"commands\""));
+        assert!(json.contains("\"examples\""));
+
+        let xml = output
+            .render(OutputMode::Xml)
+            .expect("xml render should succeed")
+            .expect("structured value should produce xml");
+        assert!(xml.contains("<commands>"));
+        assert!(xml.contains("<examples>"));
     }
 }
