@@ -165,7 +165,7 @@
     - 单测覆盖插入、替换、删除边界行
     - 集成测试覆盖创建新文件、覆盖文件、`--dry-run`
 
-- [ ] `T2.3` 实现 `undo` 与单文件一级回滚
+- [x] `T2.3` 实现 `undo` 与单文件一级回滚
   - Priority: `P1`
   - Deliverables: `framework / command`, `tests / docs integration`
   - Goal: 为编辑命令提供最小可用的撤销能力，降低 agent 修改风险。
@@ -179,7 +179,7 @@
     - 单测覆盖连续编辑后仅回滚最后一次
     - 集成测试覆盖替换后撤销、删除后撤销
 
-- [ ] `T2.4` 实现 `patch` 与 `apply-edits`
+- [x] `T2.4` 实现 `patch` 与 `apply-edits`
   - Priority: `P1`
   - Deliverables: `framework / command`, `tests / docs integration`
   - Goal: 提供适合大段修改与批量编辑的第二种编辑入口。

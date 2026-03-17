@@ -2,6 +2,7 @@ use crate::{
     builtins::{self, BuiltinOutcome},
     capability::{CapabilityPolicy, display_path},
     command::CommandOutcome,
+    edit_state::EditState,
     output::{Output, OutputMode},
     parser::{self, ParsedCommand},
 };
@@ -15,6 +16,7 @@ pub struct Shell {
     cwd: PathBuf,
     policy: CapabilityPolicy,
     default_output_mode: OutputMode,
+    edit_state: EditState,
 }
 
 impl Shell {
@@ -23,6 +25,7 @@ impl Shell {
             cwd: policy.workspace_root().to_path_buf(),
             policy,
             default_output_mode: OutputMode::from_env()?,
+            edit_state: EditState::new(),
         })
     }
 
@@ -72,6 +75,7 @@ impl Shell {
             &mut self.cwd,
             &self.policy,
             self.default_output_mode,
+            &mut self.edit_state,
         )? {
             BuiltinOutcome::Executed {
                 outcome,

@@ -1,6 +1,7 @@
 mod builtins;
 mod capability;
 mod command;
+mod edit_state;
 mod output;
 mod parser;
 mod shell;

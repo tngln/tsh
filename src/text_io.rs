@@ -13,6 +13,14 @@ pub fn read_text_file(path: &Path, path_label: &str) -> Result<String, String> {
     })
 }
 
+pub fn read_optional_text_file(path: &Path, path_label: &str) -> Result<Option<String>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+
+    read_text_file(path, path_label).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::read_text_file;
