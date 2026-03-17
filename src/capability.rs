@@ -12,6 +12,7 @@ pub struct CapabilityPolicy {
 
 impl CapabilityPolicy {
     pub fn from_env(workspace_root: PathBuf) -> Self {
+        let workspace_root = strip_windows_extended_prefix(workspace_root);
         let allowed_external_commands = env::var("TSH_ALLOW_EXTERNAL")
             .ok()
             .into_iter()
@@ -40,6 +41,21 @@ impl CapabilityPolicy {
     }
 
     pub fn resolve_existing_path(&self, cwd: &Path, raw: Option<&str>) -> Result<PathBuf, String> {
+        let candidate = self.resolve_path(cwd, raw)?;
+
+        let resolved = candidate.canonicalize().map_err(|error| {
+            format!(
+                "failed to resolve path '{}': {error}",
+                display_path(&candidate)
+            )
+        })?;
+
+        let resolved = strip_windows_extended_prefix(resolved);
+        self.ensure_in_workspace(&resolved)?;
+        Ok(resolved)
+    }
+
+    pub fn resolve_path(&self, cwd: &Path, raw: Option<&str>) -> Result<PathBuf, String> {
         let candidate = match raw {
             Some(value) => {
                 let path = Path::new(value);
@@ -52,15 +68,10 @@ impl CapabilityPolicy {
             None => cwd.to_path_buf(),
         };
 
-        let resolved = candidate.canonicalize().map_err(|error| {
-            format!(
-                "failed to resolve path '{}': {error}",
-                display_path(&candidate)
-            )
-        })?;
-
-        self.ensure_in_workspace(&resolved)?;
-        Ok(resolved)
+        let normalized = normalize_path(&candidate);
+        let normalized = strip_windows_extended_prefix(normalized);
+        self.ensure_in_workspace(&normalized)?;
+        Ok(normalized)
     }
 
     pub fn command_allowed(&self, name: &str) -> bool {
@@ -79,6 +90,43 @@ impl CapabilityPolicy {
             ))
         }
     }
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let mut normalized = PathBuf::new();
+
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+            Component::RootDir => normalized.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            Component::Normal(part) => normalized.push(part),
+        }
+    }
+
+    normalized
+}
+
+#[cfg(windows)]
+fn strip_windows_extended_prefix(path: PathBuf) -> PathBuf {
+    let rendered = path.display().to_string();
+    if let Some(stripped) = rendered.strip_prefix(r"\\?\") {
+        PathBuf::from(stripped)
+    } else {
+        path
+    }
+}
+
+#[cfg(not(windows))]
+fn strip_windows_extended_prefix(path: PathBuf) -> PathBuf {
+    path
 }
 
 pub fn display_path(path: &Path) -> String {
@@ -162,5 +210,18 @@ mod tests {
                 .ensure_in_workspace(&canonical(&dirs.outside))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn resolves_non_existing_paths_inside_workspace() {
+        let dirs = TestDirs::new();
+        let policy = CapabilityPolicy::from_env(canonical(&dirs.root));
+        let cwd = canonical(&dirs.root);
+
+        let resolved = policy
+            .resolve_path(&cwd, Some("nested/new.txt"))
+            .expect("new path inside workspace should resolve");
+
+        assert_eq!(resolved, dirs.root.join("nested").join("new.txt"));
     }
 }

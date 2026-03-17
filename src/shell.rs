@@ -18,9 +18,9 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(workspace_root: PathBuf, policy: CapabilityPolicy) -> Result<Self, String> {
+    pub fn new(_workspace_root: PathBuf, policy: CapabilityPolicy) -> Result<Self, String> {
         Ok(Self {
-            cwd: workspace_root,
+            cwd: policy.workspace_root().to_path_buf(),
             policy,
             default_output_mode: OutputMode::from_env()?,
         })
@@ -117,7 +117,7 @@ impl Shell {
     fn display_path(&self, path: &Path) -> String {
         match path.strip_prefix(self.policy.workspace_root()) {
             Ok(relative) if relative.as_os_str().is_empty() => "/".to_string(),
-            Ok(relative) => format!("/{}", relative.display()),
+            Ok(relative) => format!("/{}", relative.to_string_lossy().replace('\\', "/")),
             Err(_) => display_path(path),
         }
     }

@@ -139,7 +139,7 @@ impl<'a> CommandContext<'a> {
     pub fn display_path(&self, path: &Path) -> String {
         match path.strip_prefix(self.policy.workspace_root()) {
             Ok(relative) if relative.as_os_str().is_empty() => "/".to_string(),
-            Ok(relative) => format!("/{}", relative.display()),
+            Ok(relative) => format!("/{}", relative.to_string_lossy().replace('\\', "/")),
             Err(_) => display_path(path),
         }
     }
