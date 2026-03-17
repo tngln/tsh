@@ -193,7 +193,7 @@
     - 单测覆盖 patch 命中、失败和 fuzz 处理
     - 集成测试覆盖多文件批量编辑事务
 
-- [ ] `T2.5` 实现 `grep` / `rg` 主线版本
+- [x] `T2.5` 实现 `grep` / `rg` 主线版本
   - Priority: `P0`
   - Deliverables: `framework / command`, `tests / docs integration`
   - Goal: 提供 AI 友好的高频文本搜索入口，替代大量整文件读取。

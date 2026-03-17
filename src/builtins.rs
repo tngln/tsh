@@ -10,9 +10,12 @@ use crate::{
     text_io,
     typed_args::{self, ArgType},
 };
+use globset::{Glob, GlobSet, GlobSetBuilder};
+use ignore::WalkBuilder;
+use regex::RegexBuilder;
 use serde::Deserialize;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     env, fs,
     path::{Path, PathBuf},
 };
@@ -84,6 +87,8 @@ fn registry() -> Result<CommandRegistry, String> {
     registry.register(Box::new(UndoCommand))?;
     registry.register(Box::new(PatchCommand))?;
     registry.register(Box::new(ApplyEditsCommand))?;
+    registry.register(Box::new(GrepCommand::new("grep")))?;
+    registry.register(Box::new(GrepCommand::new("rg")))?;
     registry.register(Box::new(EchoCommand))?;
     registry.register(Box::new(WhichCommand))?;
     registry.register(Box::new(InspectCommand))?;
@@ -559,6 +564,101 @@ impl Command for ApplyEditsCommand {
             ctx.output_mode,
             summary,
             lines.join("\n"),
+        )))
+    }
+}
+
+struct GrepCommand {
+    name: &'static str,
+}
+
+impl GrepCommand {
+    fn new(name: &'static str) -> Self {
+        Self { name }
+    }
+}
+
+impl Command for GrepCommand {
+    fn signature(&self) -> CommandSignature {
+        CommandSignature::new(self.name, "search file contents")
+            .with_positionals(vec![
+                PositionalArg::required("pattern", ArgType::String, "search pattern"),
+                PositionalArg::remaining("paths", ArgType::Path, "search paths"),
+            ])
+            .with_flags(vec![
+                FlagArg::switch("ignore-case", Some('i'), "match without case sensitivity"),
+                FlagArg::switch("fixed", Some('F'), "treat the pattern as a literal"),
+                FlagArg::switch("word", Some('w'), "match whole words only"),
+                FlagArg::switch("line-regexp", Some('x'), "match whole lines only"),
+                FlagArg::switch("files-only", Some('l'), "print matching file paths only"),
+                FlagArg::switch(
+                    "files-without-match",
+                    None,
+                    "print non-matching file paths only",
+                ),
+                FlagArg::switch("count", Some('c'), "print match counts per file"),
+                FlagArg::value(
+                    "context",
+                    Some('C'),
+                    ArgType::Int,
+                    "context lines before and after matches",
+                ),
+                FlagArg::value(
+                    "after",
+                    Some('A'),
+                    ArgType::Int,
+                    "lines of trailing context",
+                ),
+                FlagArg::value(
+                    "before",
+                    Some('B'),
+                    ArgType::Int,
+                    "lines of leading context",
+                ),
+                FlagArg::switch("column", None, "include the match column"),
+                FlagArg::switch("hidden", None, "include hidden files"),
+                FlagArg::value("max-count", None, ArgType::Int, "maximum matches per file"),
+                FlagArg::value("max-depth", None, ArgType::Int, "maximum search depth"),
+                FlagArg::value(
+                    "include",
+                    None,
+                    ArgType::String,
+                    "include only matching globs",
+                ),
+                FlagArg::value("exclude", None, ArgType::String, "exclude matching globs"),
+                FlagArg::value(
+                    "glob",
+                    Some('g'),
+                    ArgType::String,
+                    "include or exclude glob",
+                ),
+                FlagArg::value(
+                    "sort",
+                    None,
+                    ArgType::Enum(&["none", "path"]),
+                    "sort output",
+                ),
+                FlagArg::value(
+                    "sortr",
+                    None,
+                    ArgType::Enum(&["none", "path"]),
+                    "reverse sort output",
+                ),
+            ])
+            .with_examples(vec![
+                "grep \"fn main\" src",
+                "grep -i \"todo\" --include \"*.rs\"",
+                "rg -F \"exact string\" README.md",
+            ])
+    }
+
+    fn run(&self, ctx: &mut CommandContext<'_>) -> Result<CommandOutcome, String> {
+        let options = SearchOptions::from_context(ctx)?;
+        let results = run_search(ctx, &options)?;
+        Ok(CommandOutcome::Continue(render_search_output(
+            ctx.output_mode,
+            &results,
+            &options,
         )))
     }
 }
@@ -1215,6 +1315,578 @@ fn edit_output(mode: OutputMode, record: OutputRecord, text: String) -> Output {
         OutputMode::Text => Output::text(format!("{text}\n")),
         OutputMode::Json | OutputMode::Xml => Output::Value(OutputValue::from(record)),
     }
+}
+
+struct SearchOptions {
+    pattern: String,
+    paths: Vec<String>,
+    fixed: bool,
+    ignore_case: bool,
+    word: bool,
+    line_regexp: bool,
+    files_only: bool,
+    files_without_match: bool,
+    count: bool,
+    before: usize,
+    after: usize,
+    column: bool,
+    hidden: bool,
+    max_count: Option<usize>,
+    max_depth: Option<usize>,
+    include_globs: Vec<String>,
+    exclude_globs: Vec<String>,
+    reverse_sort: bool,
+    sort_path: bool,
+}
+
+struct SearchResults {
+    matches: Vec<SearchMatch>,
+    file_counts: Vec<FileCount>,
+    files: Vec<String>,
+    files_without_match: Vec<String>,
+}
+
+struct SearchMatch {
+    path: String,
+    line: usize,
+    column: Option<usize>,
+    content: String,
+    before: Vec<ContextLine>,
+    after: Vec<ContextLine>,
+}
+
+struct ContextLine {
+    line: usize,
+    content: String,
+}
+
+struct FileCount {
+    path: String,
+    count: usize,
+}
+
+impl SearchOptions {
+    fn from_context(ctx: &CommandContext<'_>) -> Result<Self, String> {
+        let pattern = ctx
+            .args
+            .string("pattern")
+            .expect("typed arguments guarantee required pattern")
+            .to_string();
+        let mut before = 0usize;
+        let mut after = 0usize;
+
+        if let Some(context) = ctx.args.int("context") {
+            let context = parse_non_negative_int(context, "context")?;
+            before = context;
+            after = context;
+        }
+        if let Some(value) = ctx.args.int("before") {
+            before = parse_non_negative_int(value, "before")?;
+        }
+        if let Some(value) = ctx.args.int("after") {
+            after = parse_non_negative_int(value, "after")?;
+        }
+
+        let mut include_globs = Vec::new();
+        let mut exclude_globs = Vec::new();
+
+        if let Some(glob) = ctx.args.string("include") {
+            include_globs.push(glob.to_string());
+        }
+        if let Some(glob) = ctx.args.string("exclude") {
+            exclude_globs.push(glob.to_string());
+        }
+        if let Some(glob) = ctx.args.string("glob") {
+            if let Some(value) = glob.strip_prefix('!') {
+                exclude_globs.push(value.to_string());
+            } else {
+                include_globs.push(glob.to_string());
+            }
+        }
+
+        Ok(Self {
+            pattern,
+            paths: ctx
+                .args
+                .strings("paths")
+                .unwrap_or_default()
+                .into_iter()
+                .map(ToOwned::to_owned)
+                .collect(),
+            fixed: ctx.args.flag_enabled("fixed"),
+            ignore_case: ctx.args.flag_enabled("ignore-case"),
+            word: ctx.args.flag_enabled("word"),
+            line_regexp: ctx.args.flag_enabled("line-regexp"),
+            files_only: ctx.args.flag_enabled("files-only"),
+            files_without_match: ctx.args.flag_enabled("files-without-match"),
+            count: ctx.args.flag_enabled("count"),
+            before,
+            after,
+            column: ctx.args.flag_enabled("column"),
+            hidden: ctx.args.flag_enabled("hidden"),
+            max_count: ctx
+                .args
+                .int("max-count")
+                .map(|value| parse_non_negative_int(value, "max-count"))
+                .transpose()?,
+            max_depth: ctx
+                .args
+                .int("max-depth")
+                .map(|value| parse_non_negative_int(value, "max-depth"))
+                .transpose()?,
+            include_globs,
+            exclude_globs,
+            reverse_sort: ctx.args.string("sortr") == Some("path"),
+            sort_path: ctx.args.string("sort") == Some("path")
+                || ctx.args.string("sortr") == Some("path"),
+        })
+    }
+}
+
+fn run_search(ctx: &CommandContext<'_>, options: &SearchOptions) -> Result<SearchResults, String> {
+    let regex = build_search_regex(options)?;
+    let filter = build_search_filter(options)?;
+    let search_paths = if options.paths.is_empty() {
+        vec![ctx.cwd.clone()]
+    } else {
+        options
+            .paths
+            .iter()
+            .map(|path| {
+                ctx.policy
+                    .resolve_existing_path(ctx.cwd.as_path(), Some(path))
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    };
+
+    let mut files = collect_search_files(ctx, options, &search_paths, filter.as_ref())?;
+    if options.sort_path {
+        files.sort_by(|left, right| left.display_path.cmp(&right.display_path));
+        if options.reverse_sort {
+            files.reverse();
+        }
+    }
+
+    let mut results = SearchResults {
+        matches: Vec::new(),
+        file_counts: Vec::new(),
+        files: Vec::new(),
+        files_without_match: Vec::new(),
+    };
+
+    for candidate in files {
+        let bytes = match fs::read(&candidate.path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return Err(format!(
+                    "failed to read '{}': {error}",
+                    candidate.display_path
+                ));
+            }
+        };
+
+        let content = match String::from_utf8(bytes) {
+            Ok(content) => content,
+            Err(_) => continue,
+        };
+
+        let file_matches = search_file(&candidate.display_path, &content, &regex, options);
+
+        if options.files_only {
+            if !file_matches.is_empty() {
+                results.files.push(candidate.display_path);
+            }
+            continue;
+        }
+
+        if options.files_without_match {
+            if file_matches.is_empty() {
+                results.files_without_match.push(candidate.display_path);
+            }
+            continue;
+        }
+
+        if options.count {
+            if !file_matches.is_empty() {
+                results.file_counts.push(FileCount {
+                    path: candidate.display_path,
+                    count: file_matches.len(),
+                });
+            }
+            continue;
+        }
+
+        results.matches.extend(file_matches);
+    }
+
+    Ok(results)
+}
+
+fn build_search_regex(options: &SearchOptions) -> Result<regex::Regex, String> {
+    let mut pattern = if options.fixed {
+        regex::escape(&options.pattern)
+    } else {
+        options.pattern.clone()
+    };
+
+    if options.word {
+        pattern = format!(r"\b(?:{pattern})\b");
+    }
+    if options.line_regexp {
+        pattern = format!(r"^(?:{pattern})$");
+    }
+
+    RegexBuilder::new(&pattern)
+        .case_insensitive(options.ignore_case)
+        .build()
+        .map_err(|error| format!("invalid search pattern '{}': {error}", options.pattern))
+}
+
+fn build_search_filter(options: &SearchOptions) -> Result<Option<GlobSetPair>, String> {
+    if options.include_globs.is_empty() && options.exclude_globs.is_empty() {
+        return Ok(None);
+    }
+
+    let include = if options.include_globs.is_empty() {
+        None
+    } else {
+        Some(build_globset(&options.include_globs)?)
+    };
+    let exclude = if options.exclude_globs.is_empty() {
+        None
+    } else {
+        Some(build_globset(&options.exclude_globs)?)
+    };
+
+    Ok(Some(GlobSetPair { include, exclude }))
+}
+
+fn build_globset(patterns: &[String]) -> Result<GlobSet, String> {
+    let mut builder = GlobSetBuilder::new();
+    for pattern in patterns {
+        builder
+            .add(Glob::new(pattern).map_err(|error| format!("invalid glob '{pattern}': {error}"))?);
+    }
+    builder
+        .build()
+        .map_err(|error| format!("failed to build globset: {error}"))
+}
+
+struct GlobSetPair {
+    include: Option<GlobSet>,
+    exclude: Option<GlobSet>,
+}
+
+struct SearchFileCandidate {
+    path: PathBuf,
+    display_path: String,
+}
+
+fn collect_search_files(
+    ctx: &CommandContext<'_>,
+    options: &SearchOptions,
+    roots: &[PathBuf],
+    filter: Option<&GlobSetPair>,
+) -> Result<Vec<SearchFileCandidate>, String> {
+    let mut seen = BTreeMap::new();
+
+    for root in roots {
+        if root.is_file() {
+            let display_path = ctx.display_path(root);
+            if should_include_search_path(&display_path, filter) {
+                seen.insert(
+                    display_path.clone(),
+                    SearchFileCandidate {
+                        path: root.clone(),
+                        display_path,
+                    },
+                );
+            }
+            continue;
+        }
+
+        let mut builder = WalkBuilder::new(root);
+        builder.hidden(!options.hidden);
+        builder.git_ignore(true);
+        builder.git_exclude(true);
+        builder.git_global(true);
+        builder.ignore(true);
+        if let Some(depth) = options.max_depth {
+            builder.max_depth(Some(depth));
+        }
+
+        for entry in builder.build() {
+            let entry = entry.map_err(|error| format!("search walk failed: {error}"))?;
+            if !entry
+                .file_type()
+                .map(|kind| kind.is_file())
+                .unwrap_or(false)
+            {
+                continue;
+            }
+
+            let path = entry.into_path();
+            let display_path = ctx.display_path(&path);
+            if !should_include_search_path(&display_path, filter) {
+                continue;
+            }
+
+            seen.entry(display_path.clone())
+                .or_insert(SearchFileCandidate { path, display_path });
+        }
+    }
+
+    Ok(seen.into_values().collect())
+}
+
+fn should_include_search_path(display_path: &str, filter: Option<&GlobSetPair>) -> bool {
+    let Some(filter) = filter else {
+        return true;
+    };
+
+    let normalized = display_path.trim_start_matches('/');
+
+    if let Some(exclude) = &filter.exclude {
+        if exclude.is_match(normalized) {
+            return false;
+        }
+    }
+
+    if let Some(include) = &filter.include {
+        return include.is_match(normalized);
+    }
+
+    true
+}
+
+fn search_file(
+    display_path: &str,
+    content: &str,
+    regex: &regex::Regex,
+    options: &SearchOptions,
+) -> Vec<SearchMatch> {
+    let lines = content.lines().map(ToOwned::to_owned).collect::<Vec<_>>();
+    let mut matches = Vec::new();
+
+    for (index, line) in lines.iter().enumerate() {
+        if let Some(found) = regex.find(line) {
+            let before = if options.before == 0 {
+                Vec::new()
+            } else {
+                let start = index.saturating_sub(options.before);
+                (start..index)
+                    .map(|item| ContextLine {
+                        line: item + 1,
+                        content: lines[item].clone(),
+                    })
+                    .collect()
+            };
+            let after = if options.after == 0 {
+                Vec::new()
+            } else {
+                let end = (index + 1 + options.after).min(lines.len());
+                ((index + 1)..end)
+                    .map(|item| ContextLine {
+                        line: item + 1,
+                        content: lines[item].clone(),
+                    })
+                    .collect()
+            };
+
+            matches.push(SearchMatch {
+                path: display_path.to_string(),
+                line: index + 1,
+                column: options.column.then_some(found.start() + 1),
+                content: line.clone(),
+                before,
+                after,
+            });
+
+            if let Some(max_count) = options.max_count {
+                if matches.len() >= max_count {
+                    break;
+                }
+            }
+        }
+    }
+
+    matches
+}
+
+fn render_search_output(
+    mode: OutputMode,
+    results: &SearchResults,
+    options: &SearchOptions,
+) -> Output {
+    match mode {
+        OutputMode::Text => Output::text(render_search_text(results, options)),
+        OutputMode::Json | OutputMode::Xml => Output::Value(render_search_value(results, options)),
+    }
+}
+
+fn render_search_text(results: &SearchResults, options: &SearchOptions) -> String {
+    let lines = if options.files_only {
+        results.files.clone()
+    } else if options.files_without_match {
+        results.files_without_match.clone()
+    } else if options.count {
+        results
+            .file_counts
+            .iter()
+            .map(|count| format!("{}:{}", count.path, count.count))
+            .collect()
+    } else {
+        let mut rendered = Vec::new();
+        for entry in &results.matches {
+            for context in &entry.before {
+                rendered.push(format!(
+                    "{}-{}-{}",
+                    entry.path, context.line, context.content
+                ));
+            }
+            let core = match entry.column {
+                Some(column) => {
+                    format!("{}:{}:{}:{}", entry.path, entry.line, column, entry.content)
+                }
+                None => format!("{}:{}:{}", entry.path, entry.line, entry.content),
+            };
+            rendered.push(core);
+            for context in &entry.after {
+                rendered.push(format!(
+                    "{}-{}-{}",
+                    entry.path, context.line, context.content
+                ));
+            }
+        }
+        rendered
+    };
+
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", lines.join("\n"))
+    }
+}
+
+fn render_search_value(results: &SearchResults, options: &SearchOptions) -> OutputValue {
+    let mut root = OutputRecord::new();
+
+    if options.files_only {
+        root.insert(
+            "files".to_string(),
+            OutputValue::from(
+                results
+                    .files
+                    .iter()
+                    .map(|path| OutputValue::from(path.as_str()))
+                    .collect::<Vec<_>>(),
+            ),
+        );
+        return OutputValue::from(root);
+    }
+
+    if options.files_without_match {
+        root.insert(
+            "files".to_string(),
+            OutputValue::from(
+                results
+                    .files_without_match
+                    .iter()
+                    .map(|path| OutputValue::from(path.as_str()))
+                    .collect::<Vec<_>>(),
+            ),
+        );
+        return OutputValue::from(root);
+    }
+
+    if options.count {
+        root.insert(
+            "counts".to_string(),
+            OutputValue::from(
+                results
+                    .file_counts
+                    .iter()
+                    .map(|count| {
+                        let mut record = OutputRecord::new();
+                        record.insert("path".to_string(), OutputValue::from(count.path.as_str()));
+                        record.insert(
+                            "count".to_string(),
+                            OutputValue::Integer(i64::try_from(count.count).unwrap_or(i64::MAX)),
+                        );
+                        OutputValue::from(record)
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+        );
+        return OutputValue::from(root);
+    }
+
+    root.insert(
+        "matches".to_string(),
+        OutputValue::from(
+            results
+                .matches
+                .iter()
+                .map(|entry| {
+                    let mut record = OutputRecord::new();
+                    record.insert("path".to_string(), OutputValue::from(entry.path.as_str()));
+                    record.insert(
+                        "line".to_string(),
+                        OutputValue::Integer(i64::try_from(entry.line).unwrap_or(i64::MAX)),
+                    );
+                    record.insert(
+                        "column".to_string(),
+                        match entry.column {
+                            Some(value) => {
+                                OutputValue::Integer(i64::try_from(value).unwrap_or(i64::MAX))
+                            }
+                            None => OutputValue::Null,
+                        },
+                    );
+                    record.insert(
+                        "content".to_string(),
+                        OutputValue::from(entry.content.as_str()),
+                    );
+                    record.insert(
+                        "before".to_string(),
+                        OutputValue::from(
+                            entry
+                                .before
+                                .iter()
+                                .map(context_line_value)
+                                .collect::<Vec<_>>(),
+                        ),
+                    );
+                    record.insert(
+                        "after".to_string(),
+                        OutputValue::from(
+                            entry
+                                .after
+                                .iter()
+                                .map(context_line_value)
+                                .collect::<Vec<_>>(),
+                        ),
+                    );
+                    OutputValue::from(record)
+                })
+                .collect::<Vec<_>>(),
+        ),
+    );
+
+    OutputValue::from(root)
+}
+
+fn context_line_value(line: &ContextLine) -> OutputValue {
+    let mut record = OutputRecord::new();
+    record.insert(
+        "line".to_string(),
+        OutputValue::Integer(i64::try_from(line.line).unwrap_or(i64::MAX)),
+    );
+    record.insert(
+        "content".to_string(),
+        OutputValue::from(line.content.as_str()),
+    );
+    OutputValue::from(record)
 }
 
 #[derive(Debug, Deserialize)]
@@ -2210,6 +2882,154 @@ mod tests {
         let error = execute_once(&command, &mut cwd, &policy, OutputMode::Text)
             .expect_err("stdin and inline content should conflict");
         assert!(error.contains("mutually exclusive"));
+    }
+
+    #[test]
+    fn grep_finds_matches_in_text_mode() {
+        let dirs = TestDirs::new();
+        fs::write(dirs.root.join("search.txt"), "alpha\nbeta\nalphabet\n")
+            .expect("search fixture should be written");
+
+        let policy = crate::capability::CapabilityPolicy::from_env(canonical(&dirs.root));
+        let mut cwd = canonical(&dirs.root);
+        let command = ParsedCommand {
+            program: "grep".to_string(),
+            args: vec!["alpha".to_string(), "search.txt".to_string()],
+        };
+
+        let outcome = execute_once(&command, &mut cwd, &policy, OutputMode::Text)
+            .expect("grep should succeed");
+
+        match outcome {
+            BuiltinOutcome::Executed {
+                outcome: CommandOutcome::Continue(Output::Text(text)),
+                ..
+            } => {
+                assert!(text.contains("/search.txt:1:alpha"));
+                assert!(text.contains("/search.txt:3:alphabet"));
+            }
+            _ => panic!("grep should return text output"),
+        }
+    }
+
+    #[test]
+    fn rg_alias_uses_the_same_search_implementation() {
+        let dirs = TestDirs::new();
+        fs::write(dirs.root.join("alias.txt"), "todo\nDONE\n")
+            .expect("alias fixture should be written");
+
+        let policy = crate::capability::CapabilityPolicy::from_env(canonical(&dirs.root));
+        let mut cwd = canonical(&dirs.root);
+        let command = ParsedCommand {
+            program: "rg".to_string(),
+            args: vec![
+                "done".to_string(),
+                "alias.txt".to_string(),
+                "--ignore-case".to_string(),
+            ],
+        };
+
+        let outcome =
+            execute_once(&command, &mut cwd, &policy, OutputMode::Text).expect("rg should succeed");
+
+        match outcome {
+            BuiltinOutcome::Executed {
+                outcome: CommandOutcome::Continue(Output::Text(text)),
+                ..
+            } => assert!(text.contains("/alias.txt:2:DONE")),
+            _ => panic!("rg should reuse grep text output"),
+        }
+    }
+
+    #[test]
+    fn grep_emits_structured_matches_in_json_mode() {
+        let dirs = TestDirs::new();
+        fs::write(dirs.root.join("json-search.txt"), "alpha\nbeta\nalphabet\n")
+            .expect("json fixture should be written");
+
+        let policy = crate::capability::CapabilityPolicy::from_env(canonical(&dirs.root));
+        let mut cwd = canonical(&dirs.root);
+        let command = ParsedCommand {
+            program: "grep".to_string(),
+            args: vec![
+                "alpha".to_string(),
+                "json-search.txt".to_string(),
+                "--json".to_string(),
+            ],
+        };
+
+        let outcome = execute_once(&command, &mut cwd, &policy, OutputMode::Text)
+            .expect("grep should succeed");
+
+        match outcome {
+            BuiltinOutcome::Executed {
+                outcome: CommandOutcome::Continue(Output::Value(value)),
+                output_mode,
+            } => {
+                assert_eq!(output_mode, OutputMode::Json);
+                let rendered = Output::Value(value)
+                    .render(OutputMode::Json)
+                    .expect("grep value should render")
+                    .expect("grep value should produce json");
+                assert!(rendered.contains("\"matches\""));
+                assert!(rendered.contains("\"path\": \"/json-search.txt\""));
+                assert!(rendered.contains("\"line\": 1"));
+            }
+            _ => panic!("grep should produce structured json output"),
+        }
+    }
+
+    #[test]
+    fn grep_supports_files_only_and_count_modes() {
+        let dirs = TestDirs::new();
+        fs::write(dirs.root.join("one.txt"), "todo\n").expect("first fixture should be written");
+        fs::write(dirs.root.join("two.txt"), "nothing here\n")
+            .expect("second fixture should be written");
+
+        let policy = crate::capability::CapabilityPolicy::from_env(canonical(&dirs.root));
+        let mut cwd = canonical(&dirs.root);
+
+        let files_only = ParsedCommand {
+            program: "grep".to_string(),
+            args: vec![
+                "todo".to_string(),
+                ".".to_string(),
+                "--files-only".to_string(),
+                "--sort".to_string(),
+                "path".to_string(),
+            ],
+        };
+        let count = ParsedCommand {
+            program: "grep".to_string(),
+            args: vec![
+                "todo".to_string(),
+                ".".to_string(),
+                "--count".to_string(),
+                "--sort".to_string(),
+                "path".to_string(),
+            ],
+        };
+
+        let files_only_out = execute_once(&files_only, &mut cwd, &policy, OutputMode::Text)
+            .expect("files-only grep should succeed");
+        let count_out = execute_once(&count, &mut cwd, &policy, OutputMode::Text)
+            .expect("count grep should succeed");
+
+        match files_only_out {
+            BuiltinOutcome::Executed {
+                outcome: CommandOutcome::Continue(Output::Text(text)),
+                ..
+            } => assert!(text.contains("/one.txt")),
+            _ => panic!("files-only grep should return text output"),
+        }
+
+        match count_out {
+            BuiltinOutcome::Executed {
+                outcome: CommandOutcome::Continue(Output::Text(text)),
+                ..
+            } => assert!(text.contains("/one.txt:1")),
+            _ => panic!("count grep should return text output"),
+        }
     }
 
     #[test]
