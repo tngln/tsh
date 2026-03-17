@@ -91,6 +91,8 @@ fn registry() -> Result<CommandRegistry, String> {
     registry.register(Box::new(GrepCommand::new("rg")))?;
     registry.register(Box::new(FindCommand))?;
     registry.register(Box::new(TreeCommand))?;
+    registry.register(Box::new(OutlineCommand))?;
+    registry.register(Box::new(DiffCommand))?;
     registry.register(Box::new(EchoCommand))?;
     registry.register(Box::new(WhichCommand))?;
     registry.register(Box::new(InspectCommand))?;
@@ -730,6 +732,139 @@ impl Command for TreeCommand {
             ctx.output_mode,
             &root,
             options.show_size,
+        )))
+    }
+}
+
+struct OutlineCommand;
+
+impl Command for OutlineCommand {
+    fn signature(&self) -> CommandSignature {
+        CommandSignature::new("outline", "show a top-level file outline")
+            .with_positionals(vec![PositionalArg::required(
+                "path",
+                ArgType::Path,
+                "target source file",
+            )])
+            .with_flags(vec![
+                FlagArg::value(
+                    "lang",
+                    None,
+                    ArgType::Enum(&["auto", "rust", "ts", "js", "go"]),
+                    "source language",
+                ),
+                FlagArg::switch("include-nested", None, "include nested definitions"),
+                FlagArg::value("kinds", None, ArgType::String, "comma-separated kinds"),
+                FlagArg::value("limit", None, ArgType::Int, "maximum number of symbols"),
+            ])
+            .with_examples(vec![
+                "outline src/parser.rs",
+                "outline src/parser.rs --lang rust",
+                "outline src/main.ts --kinds function,class",
+            ])
+    }
+
+    fn run(&self, ctx: &mut CommandContext<'_>) -> Result<CommandOutcome, String> {
+        let target = ctx
+            .args
+            .string("path")
+            .expect("typed arguments guarantee required path");
+        let path = ctx
+            .policy
+            .resolve_existing_path(ctx.cwd.as_path(), Some(target))?;
+        let display_path = ctx.display_path(&path);
+        let content = text_io::read_text_file(&path, &display_path)?;
+        let language = detect_outline_language(ctx, &path)?;
+        let kinds = parse_outline_kinds(ctx.args.string("kinds"));
+        let limit = ctx
+            .args
+            .int("limit")
+            .map(|value| parse_non_negative_int(value, "limit"))
+            .transpose()?;
+        let include_nested = ctx.args.flag_enabled("include-nested");
+        let mut symbols = extract_outline_symbols(&content, &language, include_nested);
+
+        if !kinds.is_empty() {
+            symbols.retain(|symbol| kinds.iter().any(|kind| kind == &symbol.kind));
+        }
+        if let Some(limit) = limit {
+            symbols.truncate(limit);
+        }
+
+        Ok(CommandOutcome::Continue(render_outline_output(
+            ctx.output_mode,
+            &display_path,
+            &language,
+            &symbols,
+        )))
+    }
+}
+
+struct DiffCommand;
+
+impl Command for DiffCommand {
+    fn signature(&self) -> CommandSignature {
+        CommandSignature::new("diff", "compare two files")
+            .with_positionals(vec![
+                PositionalArg::required("file1", ArgType::Path, "original file"),
+                PositionalArg::required("file2", ArgType::Path, "updated file"),
+            ])
+            .with_flags(vec![
+                FlagArg::value("unified", Some('u'), ArgType::Int, "context lines"),
+                FlagArg::switch("stat", None, "show only file-level statistics"),
+                FlagArg::switch(
+                    "line-numbers",
+                    None,
+                    "show line numbers in structured output",
+                ),
+            ])
+            .with_examples(vec![
+                "diff src/a.rs src/b.rs",
+                "diff src/a.rs src/b.rs --stat",
+                "diff src/a.rs src/b.rs -u 5 --json",
+            ])
+    }
+
+    fn run(&self, ctx: &mut CommandContext<'_>) -> Result<CommandOutcome, String> {
+        let file1 = ctx
+            .args
+            .string("file1")
+            .expect("typed arguments guarantee required file1");
+        let file2 = ctx
+            .args
+            .string("file2")
+            .expect("typed arguments guarantee required file2");
+        let old_path = ctx
+            .policy
+            .resolve_existing_path(ctx.cwd.as_path(), Some(file1))?;
+        let new_path = ctx
+            .policy
+            .resolve_existing_path(ctx.cwd.as_path(), Some(file2))?;
+        let old_display = ctx.display_path(&old_path);
+        let new_display = ctx.display_path(&new_path);
+        let old_content = text_io::read_text_file(&old_path, &old_display)?;
+        let new_content = text_io::read_text_file(&new_path, &new_display)?;
+        let context = match ctx.args.int("unified") {
+            Some(value) => parse_non_negative_int(value, "unified")?,
+            None => 3,
+        };
+        let diff = build_diff(&old_content, &new_content, context);
+
+        if ctx.args.flag_enabled("stat") {
+            return Ok(CommandOutcome::Continue(render_diff_stat_output(
+                ctx.output_mode,
+                &old_display,
+                &new_display,
+                diff.lines_added,
+                diff.lines_removed,
+            )));
+        }
+
+        Ok(CommandOutcome::Continue(render_diff_output(
+            ctx.output_mode,
+            &old_display,
+            &new_display,
+            &diff.hunks,
         )))
     }
 }
@@ -1460,6 +1595,37 @@ struct TreeNode {
     children: Vec<TreeNode>,
 }
 
+#[derive(Clone)]
+struct OutlineSymbol {
+    line: usize,
+    kind: String,
+    name: String,
+    parent: Option<String>,
+}
+
+#[derive(Clone)]
+struct DiffHunk {
+    old_start: usize,
+    old_lines: usize,
+    new_start: usize,
+    new_lines: usize,
+    changes: Vec<DiffChange>,
+}
+
+#[derive(Clone)]
+struct DiffChange {
+    change_type: &'static str,
+    old_line: Option<usize>,
+    new_line: Option<usize>,
+    content: String,
+}
+
+struct DiffResult {
+    hunks: Vec<DiffHunk>,
+    lines_added: usize,
+    lines_removed: usize,
+}
+
 struct SearchMatch {
     path: String,
     line: usize,
@@ -1587,6 +1753,38 @@ impl TreeOptions {
             show_size: ctx.args.flag_enabled("size"),
         })
     }
+}
+
+fn detect_outline_language(ctx: &CommandContext<'_>, path: &Path) -> Result<String, String> {
+    if let Some(language) = ctx.args.string("lang") {
+        if language != "auto" {
+            return Ok(language.to_string());
+        }
+    }
+
+    match path.extension().and_then(|value| value.to_str()) {
+        Some("rs") => Ok("rust".to_string()),
+        Some("ts") => Ok("ts".to_string()),
+        Some("js") => Ok("js".to_string()),
+        Some("go") => Ok("go".to_string()),
+        Some(other) => Err(format!(
+            "unsupported language for outline\n  file: {}\n  detected: {other}\n  supported: rust, ts, js, go",
+            display_path(path)
+        )),
+        None => Err(format!(
+            "unsupported language for outline\n  file: {}\n  detected: unknown\n  supported: rust, ts, js, go",
+            display_path(path)
+        )),
+    }
+}
+
+fn parse_outline_kinds(raw: Option<&str>) -> Vec<String> {
+    raw.unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|kind| !kind.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
 }
 
 fn run_search(ctx: &CommandContext<'_>, options: &SearchOptions) -> Result<SearchResults, String> {
@@ -2033,6 +2231,597 @@ fn context_line_value(line: &ContextLine) -> OutputValue {
         OutputValue::from(line.content.as_str()),
     );
     OutputValue::from(record)
+}
+
+fn extract_outline_symbols(
+    content: &str,
+    language: &str,
+    include_nested: bool,
+) -> Vec<OutlineSymbol> {
+    match language {
+        "rust" => extract_rust_outline(content, include_nested),
+        "ts" | "js" => extract_ts_like_outline(content, include_nested),
+        "go" => extract_go_outline(content, include_nested),
+        _ => Vec::new(),
+    }
+}
+
+fn extract_rust_outline(content: &str, include_nested: bool) -> Vec<OutlineSymbol> {
+    let mut symbols = Vec::new();
+    let mut scope_depth = 0usize;
+
+    for (index, line) in content.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if include_nested || scope_depth == 0 {
+            if let Some(name) = trimmed
+                .strip_prefix("fn ")
+                .and_then(parse_identifier_after_keyword)
+            {
+                symbols.push(OutlineSymbol {
+                    line: index + 1,
+                    kind: "function".to_string(),
+                    name,
+                    parent: None,
+                });
+            } else if let Some(name) = trimmed
+                .strip_prefix("struct ")
+                .and_then(parse_identifier_after_keyword)
+            {
+                symbols.push(OutlineSymbol {
+                    line: index + 1,
+                    kind: "struct".to_string(),
+                    name,
+                    parent: None,
+                });
+            } else if let Some(name) = trimmed
+                .strip_prefix("enum ")
+                .and_then(parse_identifier_after_keyword)
+            {
+                symbols.push(OutlineSymbol {
+                    line: index + 1,
+                    kind: "enum".to_string(),
+                    name,
+                    parent: None,
+                });
+            } else if let Some(name) = trimmed
+                .strip_prefix("const ")
+                .and_then(parse_identifier_after_keyword)
+            {
+                symbols.push(OutlineSymbol {
+                    line: index + 1,
+                    kind: "const".to_string(),
+                    name,
+                    parent: None,
+                });
+            } else if let Some(name) = trimmed
+                .strip_prefix("type ")
+                .and_then(parse_identifier_after_keyword)
+            {
+                symbols.push(OutlineSymbol {
+                    line: index + 1,
+                    kind: "type".to_string(),
+                    name,
+                    parent: None,
+                });
+            }
+        }
+
+        scope_depth = update_scope_depth(scope_depth, trimmed);
+    }
+
+    symbols
+}
+
+fn extract_ts_like_outline(content: &str, include_nested: bool) -> Vec<OutlineSymbol> {
+    let mut symbols = Vec::new();
+    let mut scope_depth = 0usize;
+
+    for (index, line) in content.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if include_nested || scope_depth == 0 {
+            if let Some(name) = trimmed
+                .strip_prefix("function ")
+                .and_then(parse_identifier_after_keyword)
+            {
+                symbols.push(OutlineSymbol {
+                    line: index + 1,
+                    kind: "function".to_string(),
+                    name,
+                    parent: None,
+                });
+            } else if let Some(name) = trimmed
+                .strip_prefix("class ")
+                .and_then(parse_identifier_after_keyword)
+            {
+                symbols.push(OutlineSymbol {
+                    line: index + 1,
+                    kind: "class".to_string(),
+                    name,
+                    parent: None,
+                });
+            } else if let Some(name) = trimmed
+                .strip_prefix("interface ")
+                .and_then(parse_identifier_after_keyword)
+            {
+                symbols.push(OutlineSymbol {
+                    line: index + 1,
+                    kind: "interface".to_string(),
+                    name,
+                    parent: None,
+                });
+            } else if let Some(name) = trimmed
+                .strip_prefix("const ")
+                .and_then(parse_identifier_after_keyword)
+            {
+                symbols.push(OutlineSymbol {
+                    line: index + 1,
+                    kind: "const".to_string(),
+                    name,
+                    parent: None,
+                });
+            }
+        }
+
+        scope_depth = update_scope_depth(scope_depth, trimmed);
+    }
+
+    symbols
+}
+
+fn extract_go_outline(content: &str, include_nested: bool) -> Vec<OutlineSymbol> {
+    let mut symbols = Vec::new();
+    let mut scope_depth = 0usize;
+
+    for (index, line) in content.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if include_nested || scope_depth == 0 {
+            if let Some(name) = trimmed.strip_prefix("func ").and_then(parse_go_func_name) {
+                symbols.push(OutlineSymbol {
+                    line: index + 1,
+                    kind: "function".to_string(),
+                    name,
+                    parent: None,
+                });
+            } else if let Some(name) = trimmed
+                .strip_prefix("type ")
+                .and_then(parse_identifier_after_keyword)
+            {
+                symbols.push(OutlineSymbol {
+                    line: index + 1,
+                    kind: "type".to_string(),
+                    name,
+                    parent: None,
+                });
+            } else if let Some(name) = trimmed
+                .strip_prefix("const ")
+                .and_then(parse_identifier_after_keyword)
+            {
+                symbols.push(OutlineSymbol {
+                    line: index + 1,
+                    kind: "const".to_string(),
+                    name,
+                    parent: None,
+                });
+            }
+        }
+
+        scope_depth = update_scope_depth(scope_depth, trimmed);
+    }
+
+    symbols
+}
+
+fn parse_identifier_after_keyword(raw: &str) -> Option<String> {
+    let identifier = raw
+        .chars()
+        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .collect::<String>();
+    (!identifier.is_empty()).then_some(identifier)
+}
+
+fn parse_go_func_name(raw: &str) -> Option<String> {
+    if let Some(after_receiver) = raw.strip_prefix('(') {
+        let receiver_end = after_receiver.find(')')?;
+        return parse_identifier_after_keyword(
+            after_receiver.get(receiver_end + 1..)?.trim_start(),
+        );
+    }
+
+    parse_identifier_after_keyword(raw)
+}
+
+fn update_scope_depth(current: usize, line: &str) -> usize {
+    let opens = line.chars().filter(|ch| *ch == '{').count();
+    let closes = line.chars().filter(|ch| *ch == '}').count();
+    current.saturating_add(opens).saturating_sub(closes)
+}
+
+fn render_outline_output(
+    mode: OutputMode,
+    path: &str,
+    language: &str,
+    symbols: &[OutlineSymbol],
+) -> Output {
+    match mode {
+        OutputMode::Text => {
+            let mut lines = vec![path.to_string()];
+            for symbol in symbols {
+                let parent = symbol
+                    .parent
+                    .as_ref()
+                    .map(|value| format!(" parent={value}"))
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "  {:<4} {:<9} {}{}",
+                    symbol.line, symbol.kind, symbol.name, parent
+                ));
+            }
+            Output::text(format!("{}\n", lines.join("\n")))
+        }
+        OutputMode::Json | OutputMode::Xml => {
+            let mut root = OutputRecord::new();
+            root.insert("path".to_string(), OutputValue::from(path));
+            root.insert("language".to_string(), OutputValue::from(language));
+            root.insert(
+                "symbols".to_string(),
+                OutputValue::from(
+                    symbols
+                        .iter()
+                        .map(|symbol| {
+                            let mut record = OutputRecord::new();
+                            record.insert(
+                                "line".to_string(),
+                                OutputValue::Integer(
+                                    i64::try_from(symbol.line).unwrap_or(i64::MAX),
+                                ),
+                            );
+                            record.insert(
+                                "kind".to_string(),
+                                OutputValue::from(symbol.kind.as_str()),
+                            );
+                            record.insert(
+                                "name".to_string(),
+                                OutputValue::from(symbol.name.as_str()),
+                            );
+                            record.insert(
+                                "parent".to_string(),
+                                symbol
+                                    .parent
+                                    .as_ref()
+                                    .map(|value| OutputValue::from(value.as_str()))
+                                    .unwrap_or(OutputValue::Null),
+                            );
+                            OutputValue::from(record)
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+            );
+            Output::Value(OutputValue::from(root))
+        }
+    }
+}
+
+fn build_diff(old_content: &str, new_content: &str, context: usize) -> DiffResult {
+    let old_lines = old_content
+        .lines()
+        .map(ToOwned::to_owned)
+        .collect::<Vec<_>>();
+    let new_lines = new_content
+        .lines()
+        .map(ToOwned::to_owned)
+        .collect::<Vec<_>>();
+    let lcs = build_lcs_table(&old_lines, &new_lines);
+    let ops = diff_operations(&old_lines, &new_lines, &lcs);
+    build_diff_hunks(&ops, context)
+}
+
+fn build_lcs_table(old_lines: &[String], new_lines: &[String]) -> Vec<Vec<usize>> {
+    let mut table = vec![vec![0; new_lines.len() + 1]; old_lines.len() + 1];
+    for i in (0..old_lines.len()).rev() {
+        for j in (0..new_lines.len()).rev() {
+            table[i][j] = if old_lines[i] == new_lines[j] {
+                table[i + 1][j + 1] + 1
+            } else {
+                table[i + 1][j].max(table[i][j + 1])
+            };
+        }
+    }
+    table
+}
+
+#[derive(Clone)]
+enum DiffOp {
+    Equal(String, usize, usize),
+    Delete(String, usize),
+    Insert(String, usize),
+}
+
+fn diff_operations(old_lines: &[String], new_lines: &[String], lcs: &[Vec<usize>]) -> Vec<DiffOp> {
+    let mut ops = Vec::new();
+    let (mut i, mut j) = (0usize, 0usize);
+
+    while i < old_lines.len() && j < new_lines.len() {
+        if old_lines[i] == new_lines[j] {
+            ops.push(DiffOp::Equal(old_lines[i].clone(), i + 1, j + 1));
+            i += 1;
+            j += 1;
+        } else if lcs[i + 1][j] >= lcs[i][j + 1] {
+            ops.push(DiffOp::Delete(old_lines[i].clone(), i + 1));
+            i += 1;
+        } else {
+            ops.push(DiffOp::Insert(new_lines[j].clone(), j + 1));
+            j += 1;
+        }
+    }
+
+    while i < old_lines.len() {
+        ops.push(DiffOp::Delete(old_lines[i].clone(), i + 1));
+        i += 1;
+    }
+    while j < new_lines.len() {
+        ops.push(DiffOp::Insert(new_lines[j].clone(), j + 1));
+        j += 1;
+    }
+
+    ops
+}
+
+fn build_diff_hunks(ops: &[DiffOp], context: usize) -> DiffResult {
+    let mut change_indices = Vec::new();
+    let mut lines_added = 0usize;
+    let mut lines_removed = 0usize;
+
+    for (index, op) in ops.iter().enumerate() {
+        match op {
+            DiffOp::Equal(_, _, _) => {}
+            DiffOp::Delete(_, _) => {
+                change_indices.push(index);
+                lines_removed += 1;
+            }
+            DiffOp::Insert(_, _) => {
+                change_indices.push(index);
+                lines_added += 1;
+            }
+        }
+    }
+
+    if change_indices.is_empty() {
+        return DiffResult {
+            hunks: Vec::new(),
+            lines_added,
+            lines_removed,
+        };
+    }
+
+    let mut ranges = Vec::new();
+    let mut start = change_indices[0].saturating_sub(context);
+    let mut end = (change_indices[0] + context + 1).min(ops.len());
+
+    for &index in change_indices.iter().skip(1) {
+        let candidate_start = index.saturating_sub(context);
+        let candidate_end = (index + context + 1).min(ops.len());
+        if candidate_start <= end {
+            end = end.max(candidate_end);
+        } else {
+            ranges.push((start, end));
+            start = candidate_start;
+            end = candidate_end;
+        }
+    }
+    ranges.push((start, end));
+
+    let hunks = ranges
+        .into_iter()
+        .map(|(start, end)| {
+            let slice = &ops[start..end];
+            let old_start = slice
+                .iter()
+                .find_map(|op| match op {
+                    DiffOp::Equal(_, old, _) | DiffOp::Delete(_, old) => Some(*old),
+                    DiffOp::Insert(_, _) => None,
+                })
+                .unwrap_or(1);
+            let new_start = slice
+                .iter()
+                .find_map(|op| match op {
+                    DiffOp::Equal(_, _, new) | DiffOp::Insert(_, new) => Some(*new),
+                    DiffOp::Delete(_, _) => None,
+                })
+                .unwrap_or(1);
+
+            let mut changes = Vec::new();
+            let mut old_lines = 0usize;
+            let mut new_lines = 0usize;
+
+            for op in slice {
+                match op {
+                    DiffOp::Equal(content, old, new) => {
+                        old_lines += 1;
+                        new_lines += 1;
+                        changes.push(DiffChange {
+                            change_type: "context",
+                            old_line: Some(*old),
+                            new_line: Some(*new),
+                            content: content.clone(),
+                        });
+                    }
+                    DiffOp::Delete(content, old) => {
+                        old_lines += 1;
+                        changes.push(DiffChange {
+                            change_type: "delete",
+                            old_line: Some(*old),
+                            new_line: None,
+                            content: content.clone(),
+                        });
+                    }
+                    DiffOp::Insert(content, new) => {
+                        new_lines += 1;
+                        changes.push(DiffChange {
+                            change_type: "insert",
+                            old_line: None,
+                            new_line: Some(*new),
+                            content: content.clone(),
+                        });
+                    }
+                }
+            }
+
+            DiffHunk {
+                old_start,
+                old_lines,
+                new_start,
+                new_lines,
+                changes,
+            }
+        })
+        .collect::<Vec<_>>();
+
+    DiffResult {
+        hunks,
+        lines_added,
+        lines_removed,
+    }
+}
+
+fn render_diff_stat_output(
+    mode: OutputMode,
+    file1: &str,
+    file2: &str,
+    lines_added: usize,
+    lines_removed: usize,
+) -> Output {
+    match mode {
+        OutputMode::Text => Output::text(format!(
+            "{file1} -> {file2}: {lines_added} insertion{}, {lines_removed} deletion{}\n",
+            if lines_added == 1 { "" } else { "s" },
+            if lines_removed == 1 { "" } else { "s" }
+        )),
+        OutputMode::Json | OutputMode::Xml => {
+            let mut root = OutputRecord::new();
+            root.insert("file1".to_string(), OutputValue::from(file1));
+            root.insert("file2".to_string(), OutputValue::from(file2));
+            root.insert(
+                "lines_added".to_string(),
+                OutputValue::Integer(i64::try_from(lines_added).unwrap_or(i64::MAX)),
+            );
+            root.insert(
+                "lines_removed".to_string(),
+                OutputValue::Integer(i64::try_from(lines_removed).unwrap_or(i64::MAX)),
+            );
+            root.insert("stat".to_string(), OutputValue::from(true));
+            Output::Value(OutputValue::from(root))
+        }
+    }
+}
+
+fn render_diff_output(mode: OutputMode, file1: &str, file2: &str, hunks: &[DiffHunk]) -> Output {
+    match mode {
+        OutputMode::Text => {
+            let mut lines = vec![format!("--- a{file1}"), format!("+++ b{file2}")];
+            for hunk in hunks {
+                lines.push(format!(
+                    "@@ -{},{} +{},{} @@",
+                    hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines
+                ));
+                for change in &hunk.changes {
+                    let prefix = match change.change_type {
+                        "context" => ' ',
+                        "delete" => '-',
+                        "insert" => '+',
+                        _ => '?',
+                    };
+                    lines.push(format!("{prefix}{}", change.content));
+                }
+            }
+            Output::text(format!("{}\n", lines.join("\n")))
+        }
+        OutputMode::Json | OutputMode::Xml => {
+            let mut root = OutputRecord::new();
+            root.insert("file1".to_string(), OutputValue::from(file1));
+            root.insert("file2".to_string(), OutputValue::from(file2));
+            root.insert(
+                "hunks".to_string(),
+                OutputValue::from(
+                    hunks
+                        .iter()
+                        .map(|hunk| {
+                            let mut record = OutputRecord::new();
+                            record.insert(
+                                "old_start".to_string(),
+                                OutputValue::Integer(
+                                    i64::try_from(hunk.old_start).unwrap_or(i64::MAX),
+                                ),
+                            );
+                            record.insert(
+                                "old_lines".to_string(),
+                                OutputValue::Integer(
+                                    i64::try_from(hunk.old_lines).unwrap_or(i64::MAX),
+                                ),
+                            );
+                            record.insert(
+                                "new_start".to_string(),
+                                OutputValue::Integer(
+                                    i64::try_from(hunk.new_start).unwrap_or(i64::MAX),
+                                ),
+                            );
+                            record.insert(
+                                "new_lines".to_string(),
+                                OutputValue::Integer(
+                                    i64::try_from(hunk.new_lines).unwrap_or(i64::MAX),
+                                ),
+                            );
+                            record.insert(
+                                "changes".to_string(),
+                                OutputValue::from(
+                                    hunk.changes
+                                        .iter()
+                                        .map(|change| {
+                                            let mut inner = OutputRecord::new();
+                                            inner.insert(
+                                                "type".to_string(),
+                                                OutputValue::from(change.change_type),
+                                            );
+                                            inner.insert(
+                                                "old_line".to_string(),
+                                                change
+                                                    .old_line
+                                                    .map(|value| {
+                                                        OutputValue::Integer(
+                                                            i64::try_from(value)
+                                                                .unwrap_or(i64::MAX),
+                                                        )
+                                                    })
+                                                    .unwrap_or(OutputValue::Null),
+                                            );
+                                            inner.insert(
+                                                "new_line".to_string(),
+                                                change
+                                                    .new_line
+                                                    .map(|value| {
+                                                        OutputValue::Integer(
+                                                            i64::try_from(value)
+                                                                .unwrap_or(i64::MAX),
+                                                        )
+                                                    })
+                                                    .unwrap_or(OutputValue::Null),
+                                            );
+                                            inner.insert(
+                                                "content".to_string(),
+                                                OutputValue::from(change.content.as_str()),
+                                            );
+                                            OutputValue::from(inner)
+                                        })
+                                        .collect::<Vec<_>>(),
+                                ),
+                            );
+                            OutputValue::from(record)
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+            );
+            Output::Value(OutputValue::from(root))
+        }
+    }
 }
 
 fn collect_find_entries(
@@ -3711,6 +4500,167 @@ mod tests {
                 assert!(rendered.contains("\"main.rs\""));
             }
             _ => panic!("tree should produce structured json output"),
+        }
+    }
+
+    #[test]
+    fn outline_reports_top_level_rust_symbols() {
+        let dirs = TestDirs::new();
+        fs::write(
+            dirs.root.join("outline.rs"),
+            "struct Parser {}\n\nfn parse() {}\nconst VALUE: i32 = 1;\n",
+        )
+        .expect("outline fixture should be written");
+
+        let policy = crate::capability::CapabilityPolicy::from_env(canonical(&dirs.root));
+        let mut cwd = canonical(&dirs.root);
+        let command = ParsedCommand {
+            program: "outline".to_string(),
+            args: vec!["outline.rs".to_string()],
+        };
+
+        let outcome = execute_once(&command, &mut cwd, &policy, OutputMode::Text)
+            .expect("outline should succeed");
+
+        match outcome {
+            BuiltinOutcome::Executed {
+                outcome: CommandOutcome::Continue(Output::Text(text)),
+                ..
+            } => {
+                assert!(text.contains("/outline.rs"));
+                assert!(text.contains("struct    Parser"));
+                assert!(text.contains("function  parse"));
+                assert!(text.contains("const     VALUE"));
+            }
+            _ => panic!("outline should return text output"),
+        }
+    }
+
+    #[test]
+    fn outline_supports_kind_filtering_in_json_mode() {
+        let dirs = TestDirs::new();
+        fs::write(
+            dirs.root.join("outline.ts"),
+            "class Service {}\nconst answer = 42;\nfunction main() {}\n",
+        )
+        .expect("outline fixture should be written");
+
+        let policy = crate::capability::CapabilityPolicy::from_env(canonical(&dirs.root));
+        let mut cwd = canonical(&dirs.root);
+        let command = ParsedCommand {
+            program: "outline".to_string(),
+            args: vec![
+                "outline.ts".to_string(),
+                "--kinds".to_string(),
+                "class,function".to_string(),
+                "--json".to_string(),
+            ],
+        };
+
+        let outcome = execute_once(&command, &mut cwd, &policy, OutputMode::Text)
+            .expect("outline should succeed");
+
+        match outcome {
+            BuiltinOutcome::Executed {
+                outcome: CommandOutcome::Continue(Output::Value(value)),
+                output_mode,
+            } => {
+                assert_eq!(output_mode, OutputMode::Json);
+                let rendered = Output::Value(value)
+                    .render(OutputMode::Json)
+                    .expect("outline value should render")
+                    .expect("outline value should produce json");
+                assert!(rendered.contains("\"Service\""));
+                assert!(rendered.contains("\"main\""));
+                assert!(!rendered.contains("\"answer\""));
+            }
+            _ => panic!("outline should produce structured json output"),
+        }
+    }
+
+    #[test]
+    fn diff_renders_unified_text_output() {
+        let dirs = TestDirs::new();
+        fs::write(dirs.root.join("old.txt"), "a\nb\nc\n").expect("old fixture should be written");
+        fs::write(dirs.root.join("new.txt"), "a\nx\nc\n").expect("new fixture should be written");
+
+        let policy = crate::capability::CapabilityPolicy::from_env(canonical(&dirs.root));
+        let mut cwd = canonical(&dirs.root);
+        let command = ParsedCommand {
+            program: "diff".to_string(),
+            args: vec!["old.txt".to_string(), "new.txt".to_string()],
+        };
+
+        let outcome = execute_once(&command, &mut cwd, &policy, OutputMode::Text)
+            .expect("diff should succeed");
+
+        match outcome {
+            BuiltinOutcome::Executed {
+                outcome: CommandOutcome::Continue(Output::Text(text)),
+                ..
+            } => {
+                assert!(text.contains("--- a/old.txt"));
+                assert!(text.contains("+++ b/new.txt"));
+                assert!(text.contains("-b"));
+                assert!(text.contains("+x"));
+            }
+            _ => panic!("diff should return text output"),
+        }
+    }
+
+    #[test]
+    fn diff_supports_stat_and_json_modes() {
+        let dirs = TestDirs::new();
+        fs::write(dirs.root.join("old.txt"), "a\nb\nc\n").expect("old fixture should be written");
+        fs::write(dirs.root.join("new.txt"), "a\nx\nc\n").expect("new fixture should be written");
+
+        let policy = crate::capability::CapabilityPolicy::from_env(canonical(&dirs.root));
+        let mut cwd = canonical(&dirs.root);
+        let stat_command = ParsedCommand {
+            program: "diff".to_string(),
+            args: vec![
+                "old.txt".to_string(),
+                "new.txt".to_string(),
+                "--stat".to_string(),
+            ],
+        };
+        let json_command = ParsedCommand {
+            program: "diff".to_string(),
+            args: vec![
+                "old.txt".to_string(),
+                "new.txt".to_string(),
+                "--json".to_string(),
+            ],
+        };
+
+        let stat_out = execute_once(&stat_command, &mut cwd, &policy, OutputMode::Text)
+            .expect("diff --stat should succeed");
+        let json_out = execute_once(&json_command, &mut cwd, &policy, OutputMode::Text)
+            .expect("diff --json should succeed");
+
+        match stat_out {
+            BuiltinOutcome::Executed {
+                outcome: CommandOutcome::Continue(Output::Text(text)),
+                ..
+            } => assert!(text.contains("/old.txt -> /new.txt: 1 insertion, 1 deletion")),
+            _ => panic!("diff --stat should return text output"),
+        }
+
+        match json_out {
+            BuiltinOutcome::Executed {
+                outcome: CommandOutcome::Continue(Output::Value(value)),
+                output_mode,
+            } => {
+                assert_eq!(output_mode, OutputMode::Json);
+                let rendered = Output::Value(value)
+                    .render(OutputMode::Json)
+                    .expect("diff value should render")
+                    .expect("diff value should produce json");
+                assert!(rendered.contains("\"hunks\""));
+                assert!(rendered.contains("\"type\": \"delete\""));
+                assert!(rendered.contains("\"type\": \"insert\""));
+            }
+            _ => panic!("diff should produce structured json output"),
         }
     }
 

@@ -221,7 +221,7 @@
     - 集成测试覆盖不同深度和过滤条件
     - 回归测试覆盖根目录与子目录展示
 
-- [ ] `T2.7` 实现 `outline` 与 `diff`
+- [x] `T2.7` 实现 `outline` 与 `diff`
   - Priority: `P1`
   - Deliverables: `framework / command`, `tests / docs integration`
   - Goal: 补齐搜索阶段的结构概览与差异比较能力。
