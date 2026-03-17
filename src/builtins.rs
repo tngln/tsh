@@ -6,6 +6,7 @@ use crate::{
     },
     output::{Output, OutputMode, OutputRecord, OutputValue},
     parser::ParsedCommand,
+    text_io,
     typed_args::{self, ArgType},
 };
 use std::{
@@ -13,6 +14,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Debug)]
 pub enum BuiltinOutcome {
     Executed {
         outcome: CommandOutcome,
@@ -193,8 +195,8 @@ impl Command for CatCommand {
         let path = ctx
             .policy
             .resolve_existing_path(ctx.cwd.as_path(), Some(target))?;
-        let content = fs::read_to_string(&path)
-            .map_err(|error| format!("failed to read '{}': {error}", display_path(&path)))?;
+        let display_path = ctx.display_path(&path);
+        let content = text_io::read_text_file(&path, &display_path)?;
 
         Ok(CommandOutcome::Continue(Output::text(content)))
     }
@@ -224,8 +226,8 @@ impl Command for ReadCommand {
         let path = ctx
             .policy
             .resolve_existing_path(ctx.cwd.as_path(), Some(target))?;
-        let content = fs::read_to_string(&path)
-            .map_err(|error| format!("failed to read '{}': {error}", display_path(&path)))?;
+        let display_path = ctx.display_path(&path);
+        let content = text_io::read_text_file(&path, &display_path)?;
 
         let start = match ctx.args.int("start_line") {
             Some(value) => parse_positive_line_number(value, "start_line")?,
@@ -703,6 +705,41 @@ mod tests {
         output::{Output, OutputMode},
         parser::ParsedCommand,
     };
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    struct TestDirs {
+        base: PathBuf,
+        root: PathBuf,
+    }
+
+    impl TestDirs {
+        fn new() -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system time should be after epoch")
+                .as_nanos();
+
+            let base = std::env::temp_dir().join(format!("tsh-builtins-{nonce}"));
+            let root = base.join("root");
+            fs::create_dir_all(&root).expect("root directory should be created");
+
+            Self { base, root }
+        }
+    }
+
+    impl Drop for TestDirs {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.base);
+        }
+    }
+
+    fn canonical(path: &Path) -> PathBuf {
+        path.canonicalize().expect("path should canonicalize")
+    }
 
     #[test]
     fn dispatches_pwd_through_the_command_registry() {
@@ -797,5 +834,26 @@ mod tests {
             }
             _ => panic!("help should export a single command schema in xml mode"),
         }
+    }
+
+    #[test]
+    fn rejects_non_utf8_files_in_cat() {
+        let dirs = TestDirs::new();
+        let path = dirs.root.join("invalid.txt");
+        fs::write(&path, [0x66_u8, 0x6f, 0x80]).expect("invalid fixture should be written");
+
+        let policy = crate::capability::CapabilityPolicy::from_env(canonical(&dirs.root));
+        let mut cwd = canonical(&dirs.root);
+        let command = ParsedCommand {
+            program: "cat".to_string(),
+            args: vec!["invalid.txt".to_string()],
+        };
+
+        let error = execute(&command, &mut cwd, &policy, OutputMode::Text)
+            .expect_err("non-utf8 file should be rejected");
+
+        assert!(error.contains("InvalidEncoding"));
+        assert!(error.contains("offset: 2"));
+        assert!(error.contains("invalid.txt"));
     }
 }

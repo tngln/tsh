@@ -4,6 +4,7 @@ mod command;
 mod output;
 mod parser;
 mod shell;
+mod text_io;
 mod typed_args;
 
 use capability::CapabilityPolicy;

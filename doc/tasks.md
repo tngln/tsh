@@ -137,7 +137,7 @@
 
 ### Core Editing & Search
 
-- [ ] `T2.1` 建立 UTF-8 文本 I/O 约束与统一编码错误
+- [x] `T2.1` 建立 UTF-8 文本 I/O 约束与统一编码错误
   - Priority: `P0`
   - Deliverables: `parser / output / policy / process`, `tests / docs integration`
   - Goal: 将 “UTF-8 Everywhere” 落成共享底层能力，避免文本命令各自处理编码。
