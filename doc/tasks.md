@@ -207,7 +207,7 @@
     - 单测覆盖 pattern、glob、context 与排序基础行为
     - 集成测试覆盖有匹配、无匹配、错误三类退出语义
 
-- [ ] `T2.6` 实现 `find`、`tree` 与目录导航增强
+- [x] `T2.6` 实现 `find`、`tree` 与目录导航增强
   - Priority: `P1`
   - Deliverables: `framework / command`, `tests / docs integration`
   - Goal: 为 agent 提供低上下文的文件集发现与目录结构浏览能力。

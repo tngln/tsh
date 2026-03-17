@@ -89,6 +89,8 @@ fn registry() -> Result<CommandRegistry, String> {
     registry.register(Box::new(ApplyEditsCommand))?;
     registry.register(Box::new(GrepCommand::new("grep")))?;
     registry.register(Box::new(GrepCommand::new("rg")))?;
+    registry.register(Box::new(FindCommand))?;
+    registry.register(Box::new(TreeCommand))?;
     registry.register(Box::new(EchoCommand))?;
     registry.register(Box::new(WhichCommand))?;
     registry.register(Box::new(InspectCommand))?;
@@ -659,6 +661,75 @@ impl Command for GrepCommand {
             ctx.output_mode,
             &results,
             &options,
+        )))
+    }
+}
+
+struct FindCommand;
+
+impl Command for FindCommand {
+    fn signature(&self) -> CommandSignature {
+        CommandSignature::new("find", "find files and directories")
+            .with_positionals(vec![PositionalArg::optional(
+                "path",
+                ArgType::Path,
+                "search root",
+            )])
+            .with_flags(vec![
+                FlagArg::value("name", None, ArgType::String, "file name glob"),
+                FlagArg::value("type", None, ArgType::Enum(&["f", "d"]), "entry type"),
+                FlagArg::value("ext", None, ArgType::String, "file extension without dot"),
+                FlagArg::value("max-depth", Some('L'), ArgType::Int, "maximum search depth"),
+                FlagArg::value(
+                    "size",
+                    None,
+                    ArgType::String,
+                    "size filter such as +10K or -1M",
+                ),
+            ])
+            .with_examples(vec![
+                "find . --name \"*.rs\"",
+                "find src --type f --ext rs",
+                "find . --type d --max-depth 2",
+            ])
+    }
+
+    fn run(&self, ctx: &mut CommandContext<'_>) -> Result<CommandOutcome, String> {
+        let options = FindOptions::from_context(ctx)?;
+        let entries = collect_find_entries(ctx, &options)?;
+        Ok(CommandOutcome::Continue(render_find_output(
+            ctx.output_mode,
+            &entries,
+        )))
+    }
+}
+
+struct TreeCommand;
+
+impl Command for TreeCommand {
+    fn signature(&self) -> CommandSignature {
+        CommandSignature::new("tree", "display a directory tree")
+            .with_positionals(vec![PositionalArg::optional(
+                "path",
+                ArgType::Path,
+                "tree root",
+            )])
+            .with_flags(vec![
+                FlagArg::value("depth", Some('L'), ArgType::Int, "maximum depth"),
+                FlagArg::value("ignore", Some('I'), ArgType::String, "ignore glob"),
+                FlagArg::switch("dirs-only", Some('d'), "show only directories"),
+                FlagArg::switch("size", Some('s'), "show file sizes"),
+            ])
+            .with_examples(vec!["tree", "tree src -L 2", "tree --dirs-only"])
+    }
+
+    fn run(&self, ctx: &mut CommandContext<'_>) -> Result<CommandOutcome, String> {
+        let options = TreeOptions::from_context(ctx)?;
+        let root = build_tree(ctx, &options)?;
+        Ok(CommandOutcome::Continue(render_tree_output(
+            ctx.output_mode,
+            &root,
+            options.show_size,
         )))
     }
 }
@@ -1346,6 +1417,49 @@ struct SearchResults {
     files_without_match: Vec<String>,
 }
 
+struct FindOptions {
+    root: Option<String>,
+    name_glob: Option<String>,
+    entry_type: Option<String>,
+    ext: Option<String>,
+    max_depth: Option<usize>,
+    size_filter: Option<SizeFilter>,
+}
+
+struct FindEntry {
+    path: String,
+    entry_type: &'static str,
+    size: Option<u64>,
+}
+
+struct TreeOptions {
+    root: Option<String>,
+    depth: usize,
+    ignore_glob: Option<String>,
+    dirs_only: bool,
+    show_size: bool,
+}
+
+#[derive(Clone, Copy)]
+enum SizeComparison {
+    GreaterThan,
+    LessThan,
+    Equal,
+}
+
+struct SizeFilter {
+    comparison: SizeComparison,
+    bytes: u64,
+}
+
+#[derive(Clone)]
+struct TreeNode {
+    name: String,
+    entry_type: &'static str,
+    size: Option<u64>,
+    children: Vec<TreeNode>,
+}
+
 struct SearchMatch {
     path: String,
     line: usize,
@@ -1439,6 +1553,38 @@ impl SearchOptions {
             reverse_sort: ctx.args.string("sortr") == Some("path"),
             sort_path: ctx.args.string("sort") == Some("path")
                 || ctx.args.string("sortr") == Some("path"),
+        })
+    }
+}
+
+impl FindOptions {
+    fn from_context(ctx: &CommandContext<'_>) -> Result<Self, String> {
+        Ok(Self {
+            root: ctx.args.string("path").map(ToOwned::to_owned),
+            name_glob: ctx.args.string("name").map(ToOwned::to_owned),
+            entry_type: ctx.args.string("type").map(ToOwned::to_owned),
+            ext: ctx.args.string("ext").map(ToOwned::to_owned),
+            max_depth: ctx
+                .args
+                .int("max-depth")
+                .map(|value| parse_non_negative_int(value, "max-depth"))
+                .transpose()?,
+            size_filter: ctx.args.string("size").map(parse_size_filter).transpose()?,
+        })
+    }
+}
+
+impl TreeOptions {
+    fn from_context(ctx: &CommandContext<'_>) -> Result<Self, String> {
+        Ok(Self {
+            root: ctx.args.string("path").map(ToOwned::to_owned),
+            depth: match ctx.args.int("depth") {
+                Some(value) => parse_non_negative_int(value, "depth")?,
+                None => 3,
+            },
+            ignore_glob: ctx.args.string("ignore").map(ToOwned::to_owned),
+            dirs_only: ctx.args.flag_enabled("dirs-only"),
+            show_size: ctx.args.flag_enabled("size"),
         })
     }
 }
@@ -1887,6 +2033,397 @@ fn context_line_value(line: &ContextLine) -> OutputValue {
         OutputValue::from(line.content.as_str()),
     );
     OutputValue::from(record)
+}
+
+fn collect_find_entries(
+    ctx: &CommandContext<'_>,
+    options: &FindOptions,
+) -> Result<Vec<FindEntry>, String> {
+    let root = match &options.root {
+        Some(path) => ctx
+            .policy
+            .resolve_existing_path(ctx.cwd.as_path(), Some(path))?,
+        None => ctx.cwd.clone(),
+    };
+    let name_glob = options
+        .name_glob
+        .as_ref()
+        .map(|pattern| compile_single_glob(pattern))
+        .transpose()?;
+    let name_matcher = name_glob.as_ref().map(Glob::compile_matcher);
+
+    let mut builder = WalkBuilder::new(&root);
+    builder.hidden(false);
+    builder.git_ignore(true);
+    builder.git_exclude(true);
+    builder.git_global(true);
+    builder.ignore(true);
+    if let Some(depth) = options.max_depth {
+        builder.max_depth(Some(depth));
+    }
+
+    let mut entries = Vec::new();
+    for entry in builder.build() {
+        let entry = entry.map_err(|error| format!("find walk failed: {error}"))?;
+        let path = entry.path();
+        if path == root {
+            continue;
+        }
+
+        let metadata = entry
+            .metadata()
+            .map_err(|error| format!("failed to inspect '{}': {error}", display_path(path)))?;
+        let is_dir = metadata.is_dir();
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default();
+
+        if let Some(glob) = &name_matcher {
+            if !glob.is_match(&file_name) {
+                continue;
+            }
+        }
+
+        if let Some(entry_type) = &options.entry_type {
+            match entry_type.as_str() {
+                "f" if is_dir => continue,
+                "d" if !is_dir => continue,
+                _ => {}
+            }
+        }
+
+        if let Some(ext) = &options.ext {
+            let current_ext = path
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or("");
+            if current_ext != ext {
+                continue;
+            }
+        }
+
+        let size = metadata.is_file().then_some(metadata.len());
+        if let Some(filter) = &options.size_filter {
+            let current_size = size.unwrap_or(0);
+            if !filter.matches(current_size) {
+                continue;
+            }
+        }
+
+        entries.push(FindEntry {
+            path: ctx.display_path(path),
+            entry_type: if is_dir { "dir" } else { "file" },
+            size,
+        });
+    }
+
+    entries.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(entries)
+}
+
+fn render_find_output(mode: OutputMode, entries: &[FindEntry]) -> Output {
+    match mode {
+        OutputMode::Text => {
+            let rendered = if entries.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "{}\n",
+                    entries
+                        .iter()
+                        .map(|entry| entry.path.clone())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                )
+            };
+            Output::text(rendered)
+        }
+        OutputMode::Json | OutputMode::Xml => Output::Value(OutputValue::from({
+            let mut root = OutputRecord::new();
+            root.insert(
+                "entries".to_string(),
+                OutputValue::from(
+                    entries
+                        .iter()
+                        .map(|entry| {
+                            let mut record = OutputRecord::new();
+                            record
+                                .insert("path".to_string(), OutputValue::from(entry.path.as_str()));
+                            record.insert("type".to_string(), OutputValue::from(entry.entry_type));
+                            record.insert(
+                                "size".to_string(),
+                                match entry.size {
+                                    Some(size) => OutputValue::Integer(
+                                        i64::try_from(size).unwrap_or(i64::MAX),
+                                    ),
+                                    None => OutputValue::Null,
+                                },
+                            );
+                            OutputValue::from(record)
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+            );
+            root
+        })),
+    }
+}
+
+fn build_tree(ctx: &CommandContext<'_>, options: &TreeOptions) -> Result<TreeNode, String> {
+    let root_path = match &options.root {
+        Some(path) => ctx
+            .policy
+            .resolve_existing_path(ctx.cwd.as_path(), Some(path))?,
+        None => ctx.cwd.clone(),
+    };
+    let ignore_glob = options
+        .ignore_glob
+        .as_ref()
+        .map(|pattern| compile_single_glob(pattern))
+        .transpose()?;
+    let metadata = fs::metadata(&root_path)
+        .map_err(|error| format!("failed to inspect '{}': {error}", display_path(&root_path)))?;
+    let root_name = if root_path.as_path() == ctx.cwd.as_path() {
+        ".".to_string()
+    } else {
+        root_path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or(".")
+            .to_string()
+    };
+    let mut root = TreeNode {
+        name: root_name,
+        entry_type: if metadata.is_dir() { "dir" } else { "file" },
+        size: metadata.is_file().then_some(metadata.len()),
+        children: Vec::new(),
+    };
+
+    if root.entry_type != "dir" {
+        return Ok(root);
+    }
+
+    let mut builder = WalkBuilder::new(&root_path);
+    builder.hidden(false);
+    builder.git_ignore(true);
+    builder.git_exclude(true);
+    builder.git_global(true);
+    builder.ignore(true);
+    builder.max_depth(Some(options.depth));
+
+    let ignore_matcher = ignore_glob.as_ref().map(Glob::compile_matcher);
+
+    for entry in builder.build() {
+        let entry = entry.map_err(|error| format!("tree walk failed: {error}"))?;
+        let path = entry.path();
+        if path == root_path {
+            continue;
+        }
+
+        let file_type = entry.file_type();
+        let is_dir = file_type.map(|kind| kind.is_dir()).unwrap_or(false);
+        if options.dirs_only && !is_dir {
+            continue;
+        }
+
+        let relative = path.strip_prefix(&root_path).unwrap_or(path);
+        let relative_text = relative.to_string_lossy().replace('\\', "/");
+        if ignore_matcher
+            .as_ref()
+            .map(|matcher| matcher.is_match(relative_text.as_str()))
+            .unwrap_or(false)
+        {
+            continue;
+        }
+
+        let metadata = entry
+            .metadata()
+            .map_err(|error| format!("failed to inspect '{}': {error}", display_path(path)))?;
+        let components = relative
+            .components()
+            .filter_map(|component| component.as_os_str().to_str())
+            .map(ToOwned::to_owned)
+            .collect::<Vec<_>>();
+
+        insert_tree_path(
+            &mut root,
+            &components,
+            is_dir,
+            metadata.is_file().then_some(metadata.len()),
+        );
+    }
+
+    sort_tree_children(&mut root);
+    Ok(root)
+}
+
+fn render_tree_output(mode: OutputMode, root: &TreeNode, show_size: bool) -> Output {
+    match mode {
+        OutputMode::Text => Output::text(render_tree_text(root, show_size)),
+        OutputMode::Json | OutputMode::Xml => Output::Value(tree_node_value(root, show_size)),
+    }
+}
+
+fn insert_tree_path(node: &mut TreeNode, components: &[String], is_dir: bool, size: Option<u64>) {
+    if components.is_empty() {
+        return;
+    }
+
+    let name = &components[0];
+    if components.len() == 1 {
+        node.children.push(TreeNode {
+            name: name.clone(),
+            entry_type: if is_dir { "dir" } else { "file" },
+            size,
+            children: Vec::new(),
+        });
+        return;
+    }
+
+    let index = node
+        .children
+        .iter()
+        .position(|child| child.name == *name && child.entry_type == "dir")
+        .unwrap_or_else(|| {
+            node.children.push(TreeNode {
+                name: name.clone(),
+                entry_type: "dir",
+                size: None,
+                children: Vec::new(),
+            });
+            node.children.len() - 1
+        });
+
+    insert_tree_path(&mut node.children[index], &components[1..], is_dir, size);
+}
+
+fn sort_tree_children(node: &mut TreeNode) {
+    node.children.sort_by(|left, right| {
+        (left.entry_type != "dir", left.name.to_ascii_lowercase())
+            .cmp(&(right.entry_type != "dir", right.name.to_ascii_lowercase()))
+    });
+    for child in &mut node.children {
+        sort_tree_children(child);
+    }
+}
+
+fn render_tree_text(root: &TreeNode, show_size: bool) -> String {
+    let mut lines = vec![tree_text_label(root, show_size)];
+    render_tree_text_children(root, "", &mut lines, show_size);
+    format!("{}\n", lines.join("\n"))
+}
+
+fn render_tree_text_children(
+    node: &TreeNode,
+    prefix: &str,
+    lines: &mut Vec<String>,
+    show_size: bool,
+) {
+    let total = node.children.len();
+    for (index, child) in node.children.iter().enumerate() {
+        let is_last = index + 1 == total;
+        let branch = if is_last { "└── " } else { "├── " };
+        lines.push(format!(
+            "{prefix}{branch}{}",
+            tree_text_label(child, show_size)
+        ));
+        if child.entry_type == "dir" && !child.children.is_empty() {
+            let next_prefix = if is_last {
+                format!("{prefix}    ")
+            } else {
+                format!("{prefix}│   ")
+            };
+            render_tree_text_children(child, &next_prefix, lines, show_size);
+        }
+    }
+}
+
+fn tree_text_label(node: &TreeNode, show_size: bool) -> String {
+    let mut label = if node.entry_type == "dir" && node.name != "." {
+        format!("{}/", node.name)
+    } else {
+        node.name.clone()
+    };
+    if show_size && node.entry_type == "file" {
+        if let Some(size) = node.size {
+            label.push_str(&format!(" ({size})"));
+        }
+    }
+    label
+}
+
+fn tree_node_value(node: &TreeNode, show_size: bool) -> OutputValue {
+    let mut record = OutputRecord::new();
+    record.insert("name".to_string(), OutputValue::from(node.name.as_str()));
+    record.insert("type".to_string(), OutputValue::from(node.entry_type));
+    if show_size {
+        record.insert(
+            "size".to_string(),
+            match node.size {
+                Some(size) => OutputValue::Integer(i64::try_from(size).unwrap_or(i64::MAX)),
+                None => OutputValue::Null,
+            },
+        );
+    }
+    if node.entry_type == "dir" {
+        record.insert(
+            "children".to_string(),
+            OutputValue::from(
+                node.children
+                    .iter()
+                    .map(|child| tree_node_value(child, show_size))
+                    .collect::<Vec<_>>(),
+            ),
+        );
+    }
+    OutputValue::from(record)
+}
+
+fn compile_single_glob(pattern: &str) -> Result<Glob, String> {
+    Glob::new(pattern).map_err(|error| format!("invalid glob '{pattern}': {error}"))
+}
+
+fn parse_size_filter(raw: &str) -> Result<SizeFilter, String> {
+    let (comparison, rest) = if let Some(value) = raw.strip_prefix('+') {
+        (SizeComparison::GreaterThan, value)
+    } else if let Some(value) = raw.strip_prefix('-') {
+        (SizeComparison::LessThan, value)
+    } else {
+        (SizeComparison::Equal, raw)
+    };
+
+    let bytes = parse_size_bytes(rest)?;
+    Ok(SizeFilter { comparison, bytes })
+}
+
+fn parse_size_bytes(raw: &str) -> Result<u64, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err("size filter cannot be empty".to_string());
+    }
+
+    let (digits, multiplier) = match raw.chars().last().expect("raw is not empty") {
+        'K' | 'k' => (&raw[..raw.len() - 1], 1024_u64),
+        'M' | 'm' => (&raw[..raw.len() - 1], 1024_u64 * 1024),
+        'G' | 'g' => (&raw[..raw.len() - 1], 1024_u64 * 1024 * 1024),
+        _ => (raw, 1_u64),
+    };
+
+    let value = digits
+        .parse::<u64>()
+        .map_err(|_| format!("invalid size value '{raw}'"))?;
+    Ok(value.saturating_mul(multiplier))
+}
+
+impl SizeFilter {
+    fn matches(&self, size: u64) -> bool {
+        match self.comparison {
+            SizeComparison::GreaterThan => size > self.bytes,
+            SizeComparison::LessThan => size < self.bytes,
+            SizeComparison::Equal => size == self.bytes,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -3029,6 +3566,151 @@ mod tests {
                 ..
             } => assert!(text.contains("/one.txt:1")),
             _ => panic!("count grep should return text output"),
+        }
+    }
+
+    #[test]
+    fn find_filters_by_name_type_and_extension() {
+        let dirs = TestDirs::new();
+        fs::create_dir_all(dirs.root.join("src")).expect("src dir should be created");
+        fs::create_dir_all(dirs.root.join("doc")).expect("doc dir should be created");
+        fs::write(dirs.root.join("src").join("main.rs"), "fn main() {}\n")
+            .expect("rust file should be written");
+        fs::write(dirs.root.join("doc").join("plan.md"), "# plan\n")
+            .expect("doc file should be written");
+
+        let policy = crate::capability::CapabilityPolicy::from_env(canonical(&dirs.root));
+        let mut cwd = canonical(&dirs.root);
+        let command = ParsedCommand {
+            program: "find".to_string(),
+            args: vec![
+                ".".to_string(),
+                "--type".to_string(),
+                "f".to_string(),
+                "--ext".to_string(),
+                "rs".to_string(),
+                "--name".to_string(),
+                "*.rs".to_string(),
+            ],
+        };
+
+        let outcome = execute_once(&command, &mut cwd, &policy, OutputMode::Text)
+            .expect("find should succeed");
+
+        match outcome {
+            BuiltinOutcome::Executed {
+                outcome: CommandOutcome::Continue(Output::Text(text)),
+                ..
+            } => {
+                assert!(text.contains("/src/main.rs"));
+                assert!(!text.contains("/doc/plan.md"));
+            }
+            _ => panic!("find should return text output"),
+        }
+    }
+
+    #[test]
+    fn find_emits_structured_entries_in_json_mode() {
+        let dirs = TestDirs::new();
+        fs::create_dir_all(dirs.root.join("src")).expect("src dir should be created");
+        fs::write(dirs.root.join("src").join("main.rs"), "fn main() {}\n")
+            .expect("rust file should be written");
+
+        let policy = crate::capability::CapabilityPolicy::from_env(canonical(&dirs.root));
+        let mut cwd = canonical(&dirs.root);
+        let command = ParsedCommand {
+            program: "find".to_string(),
+            args: vec![".".to_string(), "--json".to_string()],
+        };
+
+        let outcome = execute_once(&command, &mut cwd, &policy, OutputMode::Text)
+            .expect("find should succeed");
+
+        match outcome {
+            BuiltinOutcome::Executed {
+                outcome: CommandOutcome::Continue(Output::Value(value)),
+                output_mode,
+            } => {
+                assert_eq!(output_mode, OutputMode::Json);
+                let rendered = Output::Value(value)
+                    .render(OutputMode::Json)
+                    .expect("find value should render")
+                    .expect("find value should produce json");
+                assert!(rendered.contains("\"entries\""));
+                assert!(rendered.contains("\"path\": \"/src/main.rs\""));
+            }
+            _ => panic!("find should produce structured json output"),
+        }
+    }
+
+    #[test]
+    fn tree_renders_directory_structure_in_text_mode() {
+        let dirs = TestDirs::new();
+        fs::create_dir_all(dirs.root.join("src").join("nested"))
+            .expect("nested dir should be created");
+        fs::write(dirs.root.join("src").join("main.rs"), "fn main() {}\n")
+            .expect("main file should be written");
+        fs::write(
+            dirs.root.join("src").join("nested").join("lib.rs"),
+            "pub fn lib() {}\n",
+        )
+        .expect("nested file should be written");
+
+        let policy = crate::capability::CapabilityPolicy::from_env(canonical(&dirs.root));
+        let mut cwd = canonical(&dirs.root);
+        let command = ParsedCommand {
+            program: "tree".to_string(),
+            args: vec!["src".to_string(), "-L".to_string(), "2".to_string()],
+        };
+
+        let outcome = execute_once(&command, &mut cwd, &policy, OutputMode::Text)
+            .expect("tree should succeed");
+
+        match outcome {
+            BuiltinOutcome::Executed {
+                outcome: CommandOutcome::Continue(Output::Text(text)),
+                ..
+            } => {
+                assert!(text.contains("src/"));
+                assert!(text.contains("main.rs"));
+                assert!(text.contains("nested/"));
+            }
+            _ => panic!("tree should return text output"),
+        }
+    }
+
+    #[test]
+    fn tree_emits_nested_structure_in_json_mode() {
+        let dirs = TestDirs::new();
+        fs::create_dir_all(dirs.root.join("src")).expect("src dir should be created");
+        fs::write(dirs.root.join("src").join("main.rs"), "fn main() {}\n")
+            .expect("main file should be written");
+
+        let policy = crate::capability::CapabilityPolicy::from_env(canonical(&dirs.root));
+        let mut cwd = canonical(&dirs.root);
+        let command = ParsedCommand {
+            program: "tree".to_string(),
+            args: vec!["src".to_string(), "--json".to_string()],
+        };
+
+        let outcome = execute_once(&command, &mut cwd, &policy, OutputMode::Text)
+            .expect("tree should succeed");
+
+        match outcome {
+            BuiltinOutcome::Executed {
+                outcome: CommandOutcome::Continue(Output::Value(value)),
+                output_mode,
+            } => {
+                assert_eq!(output_mode, OutputMode::Json);
+                let rendered = Output::Value(value)
+                    .render(OutputMode::Json)
+                    .expect("tree value should render")
+                    .expect("tree value should produce json");
+                assert!(rendered.contains("\"name\": \"src\""));
+                assert!(rendered.contains("\"children\""));
+                assert!(rendered.contains("\"main.rs\""));
+            }
+            _ => panic!("tree should produce structured json output"),
         }
     }
 
