@@ -1,6 +1,8 @@
 use crate::{
     builtins::{self, BuiltinOutcome},
-    capability::{display_path, CapabilityPolicy},
+    capability::{CapabilityPolicy, display_path},
+    command::CommandOutcome,
+    output::{Output, OutputMode},
     parser::{self, ParsedCommand},
 };
 use std::{
@@ -12,14 +14,16 @@ use std::{
 pub struct Shell {
     cwd: PathBuf,
     policy: CapabilityPolicy,
+    default_output_mode: OutputMode,
 }
 
 impl Shell {
-    pub fn new(workspace_root: PathBuf, policy: CapabilityPolicy) -> Self {
-        Self {
+    pub fn new(workspace_root: PathBuf, policy: CapabilityPolicy) -> Result<Self, String> {
+        Ok(Self {
             cwd: workspace_root,
             policy,
-        }
+            default_output_mode: OutputMode::from_env()?,
+        })
     }
 
     pub fn run(&mut self) -> Result<(), String> {
@@ -63,9 +67,25 @@ impl Shell {
     }
 
     fn execute(&mut self, command: ParsedCommand) -> Result<bool, String> {
-        match builtins::execute(&command, &mut self.cwd, &self.policy)? {
-            BuiltinOutcome::Continue => Ok(true),
-            BuiltinOutcome::Exit => Ok(false),
+        match builtins::execute(
+            &command,
+            &mut self.cwd,
+            &self.policy,
+            self.default_output_mode,
+        )? {
+            BuiltinOutcome::Executed {
+                outcome,
+                output_mode,
+            } => match outcome {
+                CommandOutcome::Continue(output) => {
+                    self.render_output(output, output_mode)?;
+                    Ok(true)
+                }
+                CommandOutcome::Exit(output) => {
+                    self.render_output(output, output_mode)?;
+                    Ok(false)
+                }
+            },
             BuiltinOutcome::Unhandled => {
                 self.execute_external(command)?;
                 Ok(true)
@@ -100,5 +120,13 @@ impl Shell {
             Ok(relative) => format!("/{}", relative.display()),
             Err(_) => display_path(path),
         }
+    }
+
+    fn render_output(&self, output: Output, output_mode: OutputMode) -> Result<(), String> {
+        if let Some(rendered) = output.render(output_mode)? {
+            print!("{rendered}");
+        }
+
+        Ok(())
     }
 }

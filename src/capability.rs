@@ -52,9 +52,12 @@ impl CapabilityPolicy {
             None => cwd.to_path_buf(),
         };
 
-        let resolved = candidate
-            .canonicalize()
-            .map_err(|error| format!("failed to resolve path '{}': {error}", display_path(&candidate)))?;
+        let resolved = candidate.canonicalize().map_err(|error| {
+            format!(
+                "failed to resolve path '{}': {error}",
+                display_path(&candidate)
+            )
+        })?;
 
         self.ensure_in_workspace(&resolved)?;
         Ok(resolved)
@@ -154,6 +157,10 @@ mod tests {
             .expect_err("outside paths should be rejected");
 
         assert!(error.contains("escapes the workspace root"));
-        assert!(policy.ensure_in_workspace(&canonical(&dirs.outside)).is_err());
+        assert!(
+            policy
+                .ensure_in_workspace(&canonical(&dirs.outside))
+                .is_err()
+        );
     }
 }

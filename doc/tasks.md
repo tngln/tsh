@@ -51,7 +51,7 @@
 
 ### Foundation
 
-- [ ] `T1.1` 建立 `Command` trait、`CommandSignature` 与命令注册表
+- [x] `T1.1` 建立 `Command` trait、`CommandSignature` 与命令注册表
   - Priority: `P0`
   - Deliverables: `framework / command`
   - Goal: 用统一命令抽象替换当前 `builtins.rs` 中的硬编码分发逻辑，为后续所有 builtin 提供稳定挂载点。
@@ -65,7 +65,7 @@
     - 单测覆盖命令注册、查找、重复命名冲突
     - 集成测试覆盖至少一个 builtin 的完整 dispatch
 
-- [ ] `T1.2` 建立统一参数类型系统与解析结果模型
+- [x] `T1.2` 建立统一参数类型系统与解析结果模型
   - Priority: `P0`
   - Deliverables: `framework / command`, `parser / output / policy / process`
   - Goal: 让命令在解析阶段获得强类型参数，避免每个命令手写字符串转型和错误信息。
@@ -79,7 +79,7 @@
     - 单测覆盖各基础类型成功与失败解析
     - 集成测试覆盖 flag、positionals、默认值和互斥校验
 
-- [ ] `T1.3` 建立统一输出模型与全局 `--json` / `--xml`
+- [x] `T1.3` 建立统一输出模型与全局 `--json` / `--xml`
   - Priority: `P0`
   - Deliverables: `framework / command`, `parser / output / policy / process`
   - Goal: 为所有命令提供稳定的 Text / JSON / XML 三种输出协议。
@@ -93,7 +93,7 @@
     - 单测覆盖 flag 互斥和环境变量覆盖顺序
     - 集成测试覆盖同一命令在 text/json/xml 下的基础输出
 
-- [ ] `T1.4` 迁移现有核心 builtin 到新框架
+- [x] `T1.4` 迁移现有核心 builtin 到新框架
   - Priority: `P0`
   - Deliverables: `framework / command`, `tests / docs integration`
   - Goal: 让现有最小 shell 能在新框架上稳定运行，作为后续迭代基线。
@@ -107,7 +107,7 @@
     - 集成测试覆盖现有 builtin 基本路径
     - 回归测试覆盖当前 README 中列出的最小功能
 
-- [ ] `T1.5` 增强 parser：转义、引号与全局 flag 预处理
+- [x] `T1.5` 增强 parser：转义、引号与全局 flag 预处理
   - Priority: `P1`
   - Deliverables: `parser / output / policy / process`
   - Goal: 让命令行解析支持主线所需的基础语法增强，并为后续管道与 heredoc 铺路。

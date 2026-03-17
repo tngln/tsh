@@ -1,7 +1,10 @@
 mod builtins;
 mod capability;
+mod command;
+mod output;
 mod parser;
 mod shell;
+mod typed_args;
 
 use capability::CapabilityPolicy;
 use shell::Shell;
@@ -17,7 +20,13 @@ fn main() -> ExitCode {
     };
 
     let policy = CapabilityPolicy::from_env(workspace_root.clone());
-    let mut shell = Shell::new(workspace_root, policy);
+    let mut shell = match Shell::new(workspace_root, policy) {
+        Ok(shell) => shell,
+        Err(error) => {
+            eprintln!("fatal: {error}");
+            return ExitCode::from(1);
+        }
+    };
 
     match shell.run() {
         Ok(()) => ExitCode::SUCCESS,
