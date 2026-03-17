@@ -1,0 +1,61 @@
+use crate::{
+    builtins::{BuiltinOutcome, execute, execute_with_stdin},
+    edit_state::EditState,
+    output::OutputMode,
+    parser::ParsedCommand,
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub(crate) struct TestDirs {
+    base: PathBuf,
+    pub(crate) root: PathBuf,
+}
+
+impl TestDirs {
+    pub(crate) fn new() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time should be after epoch")
+            .as_nanos();
+
+        let base = std::env::temp_dir().join(format!("tsh-builtins-{nonce}"));
+        let root = base.join("root");
+        fs::create_dir_all(&root).expect("root directory should be created");
+
+        Self { base, root }
+    }
+}
+
+impl Drop for TestDirs {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.base);
+    }
+}
+
+pub(crate) fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().expect("path should canonicalize")
+}
+
+pub(crate) fn execute_once(
+    command: &ParsedCommand,
+    cwd: &mut PathBuf,
+    policy: &crate::capability::CapabilityPolicy,
+    output_mode: OutputMode,
+) -> Result<BuiltinOutcome, String> {
+    execute(command, cwd, policy, output_mode, &mut EditState::new())
+}
+
+pub(crate) fn execute_with_input(
+    command: &ParsedCommand,
+    cwd: &mut PathBuf,
+    policy: &crate::capability::CapabilityPolicy,
+    output_mode: OutputMode,
+    edit_state: &mut EditState,
+    stdin: Option<&str>,
+) -> Result<BuiltinOutcome, String> {
+    execute_with_stdin(command, cwd, policy, output_mode, edit_state, stdin)
+}
