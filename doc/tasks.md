@@ -321,7 +321,7 @@
     - 集成测试覆盖过滤和清空
     - 回归测试覆盖空历史与单条历史
 
-- [ ] `T3.7` 实现文本处理原语：`sort` / `uniq` / `where`
+- [x] `T3.7` 实现文本处理原语：`sort` / `uniq` / `where`
   - Priority: `P1`
   - Deliverables: `framework / command`, `tests / docs integration`
   - Goal: 为管道提供最小而稳定的文本/结构化过滤能力。

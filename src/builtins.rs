@@ -3,6 +3,7 @@ mod fs;
 mod info;
 mod nav;
 mod search;
+mod text;
 
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -92,6 +93,7 @@ pub(crate) fn registry() -> Result<CommandRegistry, String> {
     fs::register(&mut registry)?;
     edit::register(&mut registry)?;
     search::register(&mut registry)?;
+    text::register(&mut registry)?;
     info::register(&mut registry)?;
     Ok(registry)
 }
