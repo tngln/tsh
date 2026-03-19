@@ -591,6 +591,8 @@ JSON:
 - `run` / `parallel` 负责执行检查
 - `problems` 负责消费结果
 
+后续一旦 `ast find` / `ast list` / `ast outline` 稳定，可在语义层继续扩展 `ast patch`，把“结构定位 + 文本编辑”压缩为单步操作；这部分不进入当前主线，单独记录在 `doc/plan_semantic.md`。
+
 这套闭环比继续扩张 shell 语法更重要。
 
 ---

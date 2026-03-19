@@ -102,6 +102,14 @@ ast langs
 - `ast query` — 直接执行 raw tree-sitter query
 - `ast langs` — 列出当前支持的语言与能力矩阵
 
+在搜索稳定后，下一批最值得增加的结构化编辑入口是：
+
+```bash
+ast patch
+```
+
+其定位不是替代 `replace` / `insert` / `patch`，而是把“先找结构，再算行号，再做文本编辑”的多步流程压缩为一个低歧义操作。
+
 后续可考虑：
 
 ```bash
@@ -166,6 +174,23 @@ ast outline --path "src/**/*.go" --lang auto
 - `ast outline` 是 `read` 之前的低成本探查入口
 - 默认只返回 top-level symbol，避免把整棵 AST 展开到上下文中
 - 其目标是“先知道文件里有什么”，而不是立即做复杂匹配
+
+#### Structured patching
+
+```bash
+ast patch add-method --in Parser --lang rust --from file:method.rs
+ast patch add-member --in UserService --lang ts --content "private logger = createLogger();"
+ast patch replace-body --symbol parse --lang rust --stdin
+ast patch add-import --name serde_json --lang rust
+ast patch rename-symbol --from old_name --to new_name --lang go
+```
+
+说明：
+
+- `ast patch` 用结构化定位替代手工算行号
+- 默认仍然落到文本编辑层执行，AST 负责“找锚点 + 校验结构 + 生成编辑计划”
+- 所有变更仍应与现有 `undo` / `apply-edits` / VCS / audit 保持一致
+- 当结构定位不稳定或有歧义时，必须失败并返回明确错误，而不是猜测插入点
 
 ### Mode B: Raw tree-sitter query
 
@@ -277,6 +302,41 @@ ast query <query:String> [flags]
 --limit <int>
 ```
 
+### `ast patch`
+
+```text
+ast patch <action:String> [flags]
+```
+
+建议首发 action：
+
+- `add-method`
+- `add-member`
+- `replace-body`
+- `add-import`
+- `rename-symbol`
+
+核心 flag：
+
+```text
+--lang <rust|ts|js|tsx|jsx|go|auto>
+--in <string>
+--symbol <string>
+--from <path>
+--content <string>
+--stdin
+--before <string>
+--after <string>
+--position <start|end|auto>
+--dry-run
+```
+
+设计约束：
+
+- `--content`、`--from`、`--stdin` 三者互斥
+- 默认优先使用结构锚点（例如类、impl、模块、import block）
+- 失败时输出“未找到唯一锚点”或“语言暂不支持该 patch action”
+
 ### `ast outline`
 
 ```text
@@ -322,6 +382,9 @@ ast outline src/parser.rs --lang rust
 ast query --lang rust "(function_item name: (identifier) @name)"
 ast query --lang ts "(class_declaration name: (type_identifier) @class)"
 ast query --lang go "(import_spec path: (interpreted_string_literal) @path)"
+
+ast patch add-method --in Parser --lang rust --from snippets/parse_expr.rs
+ast patch add-import --name serde_json --lang rust --dry-run
 ```
 
 ---
@@ -505,17 +568,23 @@ error: refs search is not fully supported for go
 
 首发必须显式暴露能力矩阵，避免用户把 `ast` 误解为完整语义引擎。
 
-| Language | `find def` | `list members` | `list params` | `outline` | `find call` | `find refs` | `raw query` |
-|---|---|---|---|---|---|---|---|
-| Rust | exact | exact | exact | exact | best_effort | deferred | exact |
-| TypeScript / JavaScript | exact | exact | exact | exact | best_effort | deferred | exact |
-| Go | exact | exact | exact | exact | best_effort | deferred | exact |
+| Language | `find def` | `list members` | `list params` | `outline` | `find call` | `find refs` | `raw query` | `patch add-method` | `patch add-import` | `patch replace-body` |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Rust | exact | exact | exact | exact | best_effort | deferred | exact | best_effort | exact | best_effort |
+| TypeScript / JavaScript | exact | exact | exact | exact | best_effort | deferred | exact | best_effort | exact | best_effort |
+| Go | exact | exact | exact | exact | best_effort | deferred | exact | deferred | exact | best_effort |
 
 说明：
 
 - `deferred` 表示首发不承诺实现
 - `best_effort` 表示结果建立在语法结构匹配上，不承诺完整符号解析
 - `ast langs` 需要把这张矩阵以 Text / JSON / XML 暴露出来
+
+对 `ast patch` 来说：
+
+- `exact` 表示锚点规则稳定、输出布局约定清晰
+- `best_effort` 表示能定位主要结构，但格式化、排序或局部风格保留可能不完全精确
+- `deferred` 表示该语言暂不提供该类结构化编辑入口
 
 ---
 
@@ -546,6 +615,17 @@ enum SemanticQuery {
         path_glob: Option<String>,
         limit: Option<usize>,
     },
+    Patch {
+      action: PatchAction,
+      language: Language,
+      container: Option<String>,
+      symbol: Option<String>,
+      anchor_before: Option<String>,
+      anchor_after: Option<String>,
+      position: Option<PatchPosition>,
+      content_source: PatchContentSource,
+      dry_run: bool,
+    },
 }
 ```
 
@@ -566,6 +646,21 @@ struct SemanticMatch {
     snippet: Option<String>,
     captures: BTreeMap<String, String>,
     confidence: Confidence,
+}
+```
+
+结构化编辑计划建议独立建模：
+
+```rust
+struct SemanticEditPlan {
+  path: String,
+  action: PatchAction,
+  anchor_kind: String,
+  anchor_name: Option<String>,
+  lines_removed: usize,
+  lines_inserted: usize,
+  edits: Vec<TextEdit>,
+  confidence: Confidence,
 }
 ```
 
@@ -620,6 +715,21 @@ struct SemanticMatch {
 - 执行 capture 收集
 - 转换为统一的 `SemanticMatch`
 
+### Layer 4.5: Patch Planner
+
+职责：
+
+- 基于 AST 定位结构锚点
+- 将 `add-method` / `replace-body` / `add-import` 等 action 编译为文本编辑计划
+- 在真正写文件前做唯一性校验、位置校验和 dry-run 输出
+
+核心思想：
+
+- **AST 用于定位与校验**
+- **文本编辑层用于落盘**
+
+这样可以复用现有 `replace` / `insert` / `apply-edits` / `undo` 能力，避免做一个独立的“AST 重写器”。
+
 ### Layer 5: Output And Help
 
 职责：
@@ -635,6 +745,14 @@ struct SemanticMatch {
 - 当 `problems show` 指向某个 span 时，可用 AST 提供更稳定的节点摘要
 - `ast outline` 作为 diagnostics triage 前的探查入口
 - 后续可让 `problems` 与 `ast find def` / `ast list members` 串联，但不强绑定在首发中
+
+### Layer 7: Edit Integration
+
+职责：
+
+- 将 `ast patch` 生成的 `SemanticEditPlan` 交给现有文本编辑层执行
+- 与 `undo`、`apply-edits`、VCS、audit 保持统一语义
+- `--dry-run` 时只输出 edit plan，不写文件
 
 ---
 
@@ -685,6 +803,12 @@ tree-sitter 适合作为首发基础设施，原因：
 - AST 能力不直接替代 diagnostics，而是为 diagnostics 提供更低歧义的上下文定位
 - 典型流转：`problems list` → `ast outline` → `ast find def` / `read`
 
+### `replace` / `insert` / `patch`
+
+- 这些仍然是最终的文本编辑基础设施
+- `ast patch` 不是平行重写一套落盘能力，而是 AST 驱动的编辑计划生成器
+- 典型流转：`ast patch --dry-run` → 审核 edit plan → 执行文本 edits
+
 ---
 
 ## Necessary / Useful / Out Of Scope
@@ -699,6 +823,20 @@ tree-sitter 适合作为首发基础设施，原因：
 4. `ast langs` — 暴露能力矩阵和支持边界
 5. 与 `problems` 的低耦合衔接 — diagnostics triage 时可快速拿到结构信息
 
+### Newly Attractive After Search Stabilizes
+
+当 `ast find` / `ast list` / `outline` 稳定之后，最值得追加的是：
+
+1. `ast patch add-method`
+2. `ast patch add-import`
+3. `ast patch replace-body`
+
+原因：
+
+- 它们直接压缩了 AI 最常见的多步工作流
+- 显著减少“读文件找位置 + 算行号 + 猜缩进”的上下文消耗
+- 比通用文本 patch 更少歧义
+
 ### Very Useful Later
 
 这些能力有价值，但不应拖慢首发：
@@ -708,6 +846,8 @@ tree-sitter 适合作为首发基础设施，原因：
 3. 缓存索引 / 增量解析
 4. 命名查询模板 / presets
 5. `grep` 与 `ast` 的混合过滤
+6. `ast patch rename-symbol` 的跨文件增强版本
+7. `ast patch move-symbol` / `extract-method` / `wrap-with` 等高阶重构
 
 ### Out Of Scope For tsh Core
 
@@ -717,6 +857,7 @@ tree-sitter 适合作为首发基础设施，原因：
 2. 完整跨仓库语义图谱
 3. data-flow / taint / whole-program analysis 首发内建
 4. 为每种语言生态再包一层专用 IDE 式工作台
+5. 首发即做任意 AST rewrite / pretty-printer / formatting-preserving compiler pipeline
 
 原则：只有当某项能力能明显 **减少上下文消耗**、**降低歧义**、**且属于稳定高频动作** 时，才应该进入 tsh 核心。
 
@@ -749,6 +890,8 @@ tree-sitter 适合作为首发基础设施，原因：
 2. `ast list imports`
 3. 更完整的 kind 支持
 4. 更好的 `parent_name` / `signature` 提取
+5. `ast patch add-import`
+6. `ast patch replace-body`
 
 ### Phase S3: Better Best-Effort Refs
 
@@ -757,6 +900,8 @@ tree-sitter 适合作为首发基础设施，原因：
 1. `ast find refs`
 2. 文件内引用 heuristics
 3. 局部作用域信息
+4. `ast patch add-method`
+5. `ast patch rename-symbol`（单文件 / 受限范围）
 
 ### Phase S4: Optional Hybrid Search
 
@@ -778,6 +923,7 @@ tree-sitter 适合作为首发基础设施，原因：
 - `src/ast/lang.rs` — 语言枚举、扩展名识别、parser 注册
 - `src/ast/query.rs` — DSL → IR 编译
 - `src/ast/extract.rs` — 通用符号抽取接口
+- `src/ast/patch.rs` — 结构化编辑计划生成
 - `src/ast/rust.rs` — Rust 符号抽取与 query 支持
 - `src/ast/ts.rs` — TypeScript / JavaScript 支持
 - `src/ast/go.rs` — Go 支持
@@ -808,12 +954,15 @@ tree-sitter-go = "*"
 3. `SymbolKind` 是否需要拆分 `field` / `property` / `member`
 4. 是否要把 `interface`、`trait`、`impl` 暴露为独立 kind，还是先映射为通用容器类型
 5. raw query 模式是否允许多模式 query 文件输入，例如 `ast query -f rules.scm`
+6. `ast patch add-method` 是否要求输入完整方法体，还是允许模板化生成
+7. `ast patch` 的输出是否要包含格式化建议或仅返回 edit plan
 
 当前建议：
 
 - `refs` 延后
 - 首发只暴露最稳定的 kind
 - raw query 先只支持单条字符串输入
+- `ast patch` 先只做“结构锚点稳定、文本落盘可验证”的 action，不做任意重写
 
 ---
 
@@ -828,5 +977,13 @@ tree-sitter-go = "*"
 5. 首发只做 **outline、定义查找、成员枚举、参数枚举、raw query**
 6. 明确暴露能力矩阵，不夸大 `refs` 等尚未稳定的能力
 7. 把 `refs` 和更强语义能力放到后续阶段
+
+当这套搜索能力稳定后，最自然的下一步就是引入 **AST-driven patching**：
+
+1. 先做 `add-import`
+2. 再做 `replace-body`
+3. 最后做 `add-method`
+
+顺序原因：锚点越简单，结构化编辑越可靠。
 
 这样既能快速覆盖 AI Agent 的高频需求，又不会把 tsh 过早拖入完整语义分析器的复杂度泥潭。
