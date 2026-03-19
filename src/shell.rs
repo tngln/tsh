@@ -6,6 +6,7 @@ use crate::{
     edit_state::EditState,
     glob::expand_command_globs,
     history::HistoryStore,
+    job_manager::JobManager,
     output::OutputMode,
     parser::{
         self, ControlOperator, ParsedCommand, ParsedLine, ParsedPipeline, ParsedRedirect,
@@ -28,6 +29,7 @@ pub struct Shell {
     edit_state: EditState,
     env_vars: HashMap<String, String>,
     history: HistoryStore,
+    jobs: JobManager,
     audit: AuditLogger,
     last_exit_status: i32,
 }
@@ -63,6 +65,7 @@ impl Shell {
             edit_state: EditState::new(),
             env_vars: std::env::vars().collect(),
             history: HistoryStore::new(),
+            jobs: JobManager::new(),
             audit,
             last_exit_status: 0,
         })
@@ -265,6 +268,8 @@ impl Shell {
             &mut self.edit_state,
             &mut self.env_vars,
             &mut self.history,
+            &mut self.jobs,
+            &mut self.audit,
             stdin,
         )? {
             BuiltinOutcome::Executed {

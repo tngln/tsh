@@ -1,7 +1,9 @@
 use crate::{
+    audit::AuditLogger,
     capability::{CapabilityPolicy, display_path},
     edit_state::EditState,
     history::HistoryStore,
+    job_manager::JobManager,
     output::{Output, OutputMode},
     typed_args::{ArgType, ParsedArgs},
 };
@@ -135,6 +137,8 @@ pub struct CommandContext<'a> {
     pub edit_state: &'a mut EditState,
     pub env_vars: &'a mut HashMap<String, String>,
     pub history: &'a mut HistoryStore,
+    pub jobs: &'a mut JobManager,
+    pub audit: &'a mut AuditLogger,
     pub exit_status: i32,
     pub stdin: Option<&'a str>,
     pub output_mode: OutputMode,
@@ -212,9 +216,11 @@ mod tests {
         Command, CommandContext, CommandOutcome, CommandRegistry, CommandResult, CommandSignature,
     };
     use crate::{
+        audit::AuditLogger,
         capability::CapabilityPolicy,
         edit_state::EditState,
         history::HistoryStore,
+        job_manager::JobManager,
         output::{Output, OutputMode},
         typed_args::ParsedArgs,
     };
@@ -267,6 +273,8 @@ mod tests {
             edit_state: &mut EditState::new(),
             env_vars: &mut HashMap::new(),
             history: &mut HistoryStore::new(),
+            jobs: &mut JobManager::new(),
+            audit: &mut AuditLogger::new(policy.workspace_root()),
             exit_status: 0,
             stdin: None,
             output_mode: OutputMode::Text,

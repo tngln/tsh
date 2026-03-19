@@ -485,10 +485,12 @@ fn json_to_output_value(value: Value) -> OutputValue {
 mod tests {
     use super::*;
     use crate::{
+        audit::AuditLogger,
         builtins::test_support::{TestDirs, canonical, execute_once},
         command::CommandOutcome,
         edit_state::EditState,
         history::HistoryStore,
+        job_manager::JobManager,
         output::OutputMode,
         parser::ParsedCommand,
     };
@@ -511,6 +513,8 @@ mod tests {
             &mut edit_state,
             &mut HashMap::new(),
             &mut HistoryStore::new(),
+            &mut JobManager::new(),
+            &mut AuditLogger::new(policy.workspace_root()),
             Some("10\n2\n2\n"),
         )
         .expect("sort should succeed");
@@ -581,6 +585,8 @@ mod tests {
             &mut edit_state,
             &mut HashMap::new(),
             &mut HistoryStore::new(),
+            &mut JobManager::new(),
+            &mut AuditLogger::new(policy.workspace_root()),
             Some("src/main.rs\nsrc/lib.rs\n"),
         )
         .expect("where text should succeed");
@@ -609,6 +615,8 @@ mod tests {
             &mut edit_state,
             &mut HashMap::new(),
             &mut HistoryStore::new(),
+            &mut JobManager::new(),
+            &mut AuditLogger::new(policy.workspace_root()),
             Some("{\"items\":[{\"severity\":\"error\",\"msg\":\"a\"},{\"severity\":\"warning\",\"msg\":\"b\"}]}"),
         )
         .expect("where structured should succeed");

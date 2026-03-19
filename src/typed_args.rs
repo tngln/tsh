@@ -102,6 +102,20 @@ pub fn parse(signature: &CommandSignature, raw_args: &[String]) -> Result<Parsed
     while index < raw_args.len() {
         let token = &raw_args[index];
 
+        if token == "--" {
+            if signature
+                .positionals
+                .iter()
+                .any(|positional| positional.variadic)
+            {
+                positionals.push(token.clone());
+                index += 1;
+                continue;
+            }
+            positionals.extend_from_slice(&raw_args[(index + 1)..]);
+            break;
+        }
+
         if let Some(flag) = token.strip_prefix("--") {
             let (name, inline_value) = match flag.split_once('=') {
                 Some((name, value)) => (name, Some(value)),

@@ -2,6 +2,9 @@ mod edit;
 mod fs;
 mod info;
 mod nav;
+mod proc_compose;
+mod proc_info;
+mod process;
 mod search;
 mod text;
 
@@ -9,10 +12,12 @@ mod text;
 pub(crate) mod test_support;
 
 use crate::{
+    audit::AuditLogger,
     capability::CapabilityPolicy,
     command::{CommandContext, CommandOutcome, CommandRegistry},
     edit_state::EditState,
     history::HistoryStore,
+    job_manager::JobManager,
     output::OutputMode,
     parser::ParsedCommand,
     typed_args,
@@ -37,6 +42,8 @@ pub fn execute(
     edit_state: &mut EditState,
     env_vars: &mut HashMap<String, String>,
     history: &mut HistoryStore,
+    jobs: &mut JobManager,
+    audit: &mut AuditLogger,
 ) -> Result<BuiltinOutcome, String> {
     execute_with_stdin(
         command,
@@ -46,6 +53,8 @@ pub fn execute(
         edit_state,
         env_vars,
         history,
+        jobs,
+        audit,
         None,
     )
 }
@@ -58,6 +67,8 @@ pub(crate) fn execute_with_stdin(
     edit_state: &mut EditState,
     env_vars: &mut HashMap<String, String>,
     history: &mut HistoryStore,
+    jobs: &mut JobManager,
+    audit: &mut AuditLogger,
     stdin: Option<&str>,
 ) -> Result<BuiltinOutcome, String> {
     let registry = registry()?;
@@ -76,6 +87,8 @@ pub(crate) fn execute_with_stdin(
         edit_state,
         env_vars,
         history,
+        jobs,
+        audit,
         exit_status: 0,
         stdin,
         output_mode,
@@ -97,6 +110,9 @@ pub(crate) fn registry() -> Result<CommandRegistry, String> {
     edit::register(&mut registry)?;
     search::register(&mut registry)?;
     text::register(&mut registry)?;
+    process::register(&mut registry)?;
+    proc_compose::register(&mut registry)?;
+    proc_info::register(&mut registry)?;
     info::register(&mut registry)?;
     Ok(registry)
 }

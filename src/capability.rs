@@ -56,10 +56,6 @@ impl CapabilityPolicy {
         &self.external_programs
     }
 
-    pub fn path_rules(&self) -> &PathRules {
-        &self.path_rules
-    }
-
     pub fn limits(&self) -> &LimitsConfig {
         &self.limits
     }

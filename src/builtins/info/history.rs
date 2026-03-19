@@ -120,9 +120,11 @@ impl Command for HistoryCommand {
 #[cfg(test)]
 mod tests {
     use crate::{
+        audit::AuditLogger,
         builtins::test_support::{TestDirs, canonical},
         edit_state::EditState,
         history::HistoryStore,
+        job_manager::JobManager,
         output::{Output, OutputMode},
         parser::ParsedCommand,
     };
@@ -142,6 +144,8 @@ mod tests {
             &mut EditState::new(),
             &mut HashMap::new(),
             history,
+            &mut JobManager::new(),
+            &mut AuditLogger::new(policy.workspace_root()),
             None,
         )
     }

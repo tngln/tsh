@@ -393,7 +393,7 @@
     - 集成测试覆盖三种入口
     - 回归测试覆盖第一条命令失败后的退出行为
 
-- [ ] `T4.4` 实现外部进程核心：`run` / `spawn` / `jobs` / `wait` / `kill` / `sleep`
+- [x] `T4.4` 实现外部进程核心：`run` / `spawn` / `jobs` / `wait` / `kill` / `sleep`
   - Priority: `P0`
   - Deliverables: `framework / command`, `parser / output / policy / process`
   - Goal: 提供受策略和资源限制约束的外部进程执行能力。
@@ -407,7 +407,7 @@
     - 集成测试覆盖成功、失败、超时、kill、wait
     - 回归测试覆盖被策略拒绝与作业不存在
 
-- [ ] `T4.5` 实现外部进程编排：`capture` / `timeout` / `pipe` / `parallel` / `retry`
+- [x] `T4.5` 实现外部进程编排：`capture` / `timeout` / `pipe` / `parallel` / `retry`
   - Priority: `P1`
   - Deliverables: `framework / command`, `parser / output / policy / process`
   - Goal: 为 AI agent 提供受控的外部工具编排能力，而不暴露通用 shell 风险。
@@ -421,7 +421,7 @@
     - 集成测试覆盖 fail-fast、超时和多命令结果汇总
     - 回归测试覆盖策略拒绝某个子命令时的失败路径
 
-- [ ] `T4.6` 实现 `proc-policy` 与 `ps-log`
+- [x] `T4.6` 实现 `proc-policy` 与 `ps-log`
   - Priority: `P2`
   - Deliverables: `framework / command`, `tests / docs integration`
   - Goal: 为外部进程治理与执行历史提供可观察入口。
