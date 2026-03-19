@@ -3,6 +3,7 @@ use crate::{
     builtins::{self, BuiltinOutcome},
     capability::{CapabilityPolicy, display_path},
     command::CommandOutcome,
+    diagnostics::DiagnosticsStore,
     edit_state::EditState,
     glob::expand_command_globs,
     history::HistoryStore,
@@ -31,6 +32,7 @@ pub struct Shell {
     history: HistoryStore,
     jobs: JobManager,
     audit: AuditLogger,
+    diagnostics: DiagnosticsStore,
     last_exit_status: i32,
 }
 
@@ -67,6 +69,7 @@ impl Shell {
             history: HistoryStore::new(),
             jobs: JobManager::new(),
             audit,
+            diagnostics: DiagnosticsStore::new(),
             last_exit_status: 0,
         })
     }
@@ -270,6 +273,7 @@ impl Shell {
             &mut self.history,
             &mut self.jobs,
             &mut self.audit,
+            &mut self.diagnostics,
             stdin,
         )? {
             BuiltinOutcome::Executed {

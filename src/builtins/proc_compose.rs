@@ -388,6 +388,7 @@ mod tests {
         builtins::test_support::{TestDirs, canonical},
         builtins::{BuiltinOutcome, execute_with_stdin},
         command::CommandOutcome,
+        diagnostics::DiagnosticsStore,
         edit_state::EditState,
         history::HistoryStore,
         job_manager::JobManager,
@@ -405,6 +406,7 @@ mod tests {
         history: HistoryStore,
         jobs: JobManager,
         audit: AuditLogger,
+        diagnostics: DiagnosticsStore,
     }
 
     impl Harness {
@@ -434,6 +436,7 @@ mod tests {
                 history: HistoryStore::new(),
                 jobs: JobManager::new(),
                 audit,
+                diagnostics: DiagnosticsStore::new(),
             }
         }
 
@@ -452,6 +455,7 @@ mod tests {
                 &mut self.history,
                 &mut self.jobs,
                 &mut self.audit,
+                &mut self.diagnostics,
                 None,
             )
         }

@@ -2,6 +2,7 @@ mod audit;
 mod builtins;
 mod capability;
 mod command;
+mod diagnostics;
 mod edit_state;
 mod glob;
 mod history;

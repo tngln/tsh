@@ -1,3 +1,4 @@
+mod diagnostics;
 mod edit;
 mod fs;
 mod info;
@@ -15,6 +16,7 @@ use crate::{
     audit::AuditLogger,
     capability::CapabilityPolicy,
     command::{CommandContext, CommandOutcome, CommandRegistry},
+    diagnostics::DiagnosticsStore,
     edit_state::EditState,
     history::HistoryStore,
     job_manager::JobManager,
@@ -44,6 +46,7 @@ pub fn execute(
     history: &mut HistoryStore,
     jobs: &mut JobManager,
     audit: &mut AuditLogger,
+    diagnostics: &mut DiagnosticsStore,
 ) -> Result<BuiltinOutcome, String> {
     execute_with_stdin(
         command,
@@ -55,6 +58,7 @@ pub fn execute(
         history,
         jobs,
         audit,
+        diagnostics,
         None,
     )
 }
@@ -69,6 +73,7 @@ pub(crate) fn execute_with_stdin(
     history: &mut HistoryStore,
     jobs: &mut JobManager,
     audit: &mut AuditLogger,
+    diagnostics: &mut DiagnosticsStore,
     stdin: Option<&str>,
 ) -> Result<BuiltinOutcome, String> {
     let registry = registry()?;
@@ -89,6 +94,7 @@ pub(crate) fn execute_with_stdin(
         history,
         jobs,
         audit,
+        diagnostics,
         exit_status: 0,
         stdin,
         output_mode,
@@ -113,6 +119,7 @@ pub(crate) fn registry() -> Result<CommandRegistry, String> {
     process::register(&mut registry)?;
     proc_compose::register(&mut registry)?;
     proc_info::register(&mut registry)?;
+    diagnostics::register(&mut registry)?;
     info::register(&mut registry)?;
     Ok(registry)
 }

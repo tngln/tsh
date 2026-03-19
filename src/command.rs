@@ -1,6 +1,7 @@
 use crate::{
     audit::AuditLogger,
     capability::{CapabilityPolicy, display_path},
+    diagnostics::DiagnosticsStore,
     edit_state::EditState,
     history::HistoryStore,
     job_manager::JobManager,
@@ -139,6 +140,7 @@ pub struct CommandContext<'a> {
     pub history: &'a mut HistoryStore,
     pub jobs: &'a mut JobManager,
     pub audit: &'a mut AuditLogger,
+    pub diagnostics: &'a mut DiagnosticsStore,
     pub exit_status: i32,
     pub stdin: Option<&'a str>,
     pub output_mode: OutputMode,
@@ -218,6 +220,7 @@ mod tests {
     use crate::{
         audit::AuditLogger,
         capability::CapabilityPolicy,
+        diagnostics::DiagnosticsStore,
         edit_state::EditState,
         history::HistoryStore,
         job_manager::JobManager,
@@ -275,6 +278,7 @@ mod tests {
             history: &mut HistoryStore::new(),
             jobs: &mut JobManager::new(),
             audit: &mut AuditLogger::new(policy.workspace_root()),
+            diagnostics: &mut DiagnosticsStore::new(),
             exit_status: 0,
             stdin: None,
             output_mode: OutputMode::Text,

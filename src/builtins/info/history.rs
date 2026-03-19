@@ -122,6 +122,7 @@ mod tests {
     use crate::{
         audit::AuditLogger,
         builtins::test_support::{TestDirs, canonical},
+        diagnostics::DiagnosticsStore,
         edit_state::EditState,
         history::HistoryStore,
         job_manager::JobManager,
@@ -146,6 +147,7 @@ mod tests {
             history,
             &mut JobManager::new(),
             &mut AuditLogger::new(policy.workspace_root()),
+            &mut DiagnosticsStore::new(),
             None,
         )
     }

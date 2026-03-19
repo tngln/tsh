@@ -1,6 +1,7 @@
 use crate::{
     audit::AuditLogger,
     builtins::{BuiltinOutcome, execute, execute_with_stdin},
+    diagnostics::DiagnosticsStore,
     edit_state::EditState,
     history::HistoryStore,
     job_manager::JobManager,
@@ -64,6 +65,7 @@ pub(crate) fn execute_once(
         &mut HistoryStore::new(),
         &mut JobManager::new(),
         &mut AuditLogger::new(policy.workspace_root()),
+        &mut DiagnosticsStore::new(),
     )
 }
 
@@ -85,6 +87,7 @@ pub(crate) fn execute_with_input(
         &mut HistoryStore::new(),
         &mut JobManager::new(),
         &mut AuditLogger::new(policy.workspace_root()),
+        &mut DiagnosticsStore::new(),
         stdin,
     )
 }

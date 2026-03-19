@@ -435,7 +435,7 @@
     - 集成测试覆盖日志筛选
     - 回归测试覆盖无日志与空策略场景
 
-- [ ] `T4.7` 实现 diagnostics 闭环：`problems` / `problems list` / `problems show` / `problems clear`
+- [x] `T4.7` 实现 diagnostics 闭环：`problems` / `problems list` / `problems show` / `problems clear`
   - Priority: `P1`
   - Deliverables: `framework / command`, `parser / output / policy / process`, `tests / docs integration`
   - Goal: 将外部工具长日志压缩成统一问题流，供 AI agent 低成本消费。

@@ -120,6 +120,8 @@ pub(crate) fn log_process_result(
     started_at: SystemTime,
     result: &ProcessResult,
 ) -> Result<(), String> {
+    ctx.diagnostics
+        .ingest_process_result(ctx.policy, &run_id, result);
     ctx.audit.log_process(AuditEntry {
         ts: format_timestamp(started_at)?,
         event: "process".to_string(),
@@ -621,6 +623,7 @@ mod tests {
         audit::AuditLogger,
         builtins::test_support::{TestDirs, canonical},
         builtins::{BuiltinOutcome, execute_with_stdin},
+        diagnostics::DiagnosticsStore,
         edit_state::EditState,
         history::HistoryStore,
         job_manager::JobManager,
@@ -638,6 +641,7 @@ mod tests {
         history: HistoryStore,
         jobs: JobManager,
         audit: AuditLogger,
+        diagnostics: DiagnosticsStore,
     }
 
     impl Harness {
@@ -667,6 +671,7 @@ mod tests {
                 history: HistoryStore::new(),
                 jobs: JobManager::new(),
                 audit,
+                diagnostics: DiagnosticsStore::new(),
             }
         }
 
@@ -685,6 +690,7 @@ mod tests {
                 &mut self.history,
                 &mut self.jobs,
                 &mut self.audit,
+                &mut self.diagnostics,
                 None,
             )
         }

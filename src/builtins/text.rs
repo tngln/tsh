@@ -488,6 +488,7 @@ mod tests {
         audit::AuditLogger,
         builtins::test_support::{TestDirs, canonical, execute_once},
         command::CommandOutcome,
+        diagnostics::DiagnosticsStore,
         edit_state::EditState,
         history::HistoryStore,
         job_manager::JobManager,
@@ -515,6 +516,7 @@ mod tests {
             &mut HistoryStore::new(),
             &mut JobManager::new(),
             &mut AuditLogger::new(policy.workspace_root()),
+            &mut DiagnosticsStore::new(),
             Some("10\n2\n2\n"),
         )
         .expect("sort should succeed");
@@ -587,6 +589,7 @@ mod tests {
             &mut HistoryStore::new(),
             &mut JobManager::new(),
             &mut AuditLogger::new(policy.workspace_root()),
+            &mut DiagnosticsStore::new(),
             Some("src/main.rs\nsrc/lib.rs\n"),
         )
         .expect("where text should succeed");
@@ -617,6 +620,7 @@ mod tests {
             &mut HistoryStore::new(),
             &mut JobManager::new(),
             &mut AuditLogger::new(policy.workspace_root()),
+            &mut DiagnosticsStore::new(),
             Some("{\"items\":[{\"severity\":\"error\",\"msg\":\"a\"},{\"severity\":\"warning\",\"msg\":\"b\"}]}"),
         )
         .expect("where structured should succeed");
