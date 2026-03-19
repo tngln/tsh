@@ -1,0 +1,36 @@
+# File editing and file metadata smoke test
+rm -r -f batch_test/_tmp/fs_editing
+mkdir batch_test/_tmp/fs_editing
+
+write batch_test/_tmp/fs_editing/sample.txt "alpha\nbeta\n"
+insert batch_test/_tmp/fs_editing/sample.txt 2 "inserted\n"
+replace batch_test/_tmp/fs_editing/sample.txt 3 3 "gamma\n"
+read batch_test/_tmp/fs_editing/sample.txt 1 3 > batch_test/_tmp/fs_editing/read.txt
+grep inserted batch_test/_tmp/fs_editing/sample.txt > batch_test/_tmp/fs_editing/inserted.txt
+test -s batch_test/_tmp/fs_editing/inserted.txt
+
+delete batch_test/_tmp/fs_editing/sample.txt 2 2
+undo batch_test/_tmp/fs_editing/sample.txt
+head -n 2 batch_test/_tmp/fs_editing/sample.txt > batch_test/_tmp/fs_editing/head.txt
+tail -n 2 batch_test/_tmp/fs_editing/sample.txt > batch_test/_tmp/fs_editing/tail.txt
+wc batch_test/_tmp/fs_editing/sample.txt --json > batch_test/_tmp/fs_editing/wc.json
+grep '"lines"' batch_test/_tmp/fs_editing/wc.json > batch_test/_tmp/fs_editing/wc_match.txt
+test -s batch_test/_tmp/fs_editing/wc_match.txt
+
+write batch_test/_tmp/fs_editing/patch.diff "@@ -2,1 +2,1 @@\n-inserted\n+patched\n"
+cat batch_test/_tmp/fs_editing/patch.diff | patch batch_test/_tmp/fs_editing/sample.txt --stdin
+grep patched batch_test/_tmp/fs_editing/sample.txt > batch_test/_tmp/fs_editing/patched.txt
+test -s batch_test/_tmp/fs_editing/patched.txt
+
+write batch_test/_tmp/fs_editing/edits.json "{\"edits\":[{\"path\":\"batch_test/_tmp/fs_editing/extra.txt\",\"action\":\"write\",\"content\":\"hello\\n\"}]}\n"
+apply-edits batch_test/_tmp/fs_editing/edits.json
+grep hello batch_test/_tmp/fs_editing/extra.txt > batch_test/_tmp/fs_editing/extra_match.txt
+test -s batch_test/_tmp/fs_editing/extra_match.txt
+
+checksum batch_test/_tmp/fs_editing/sample.txt --json > batch_test/_tmp/fs_editing/checksum.json
+grep '"digest"' batch_test/_tmp/fs_editing/checksum.json > batch_test/_tmp/fs_editing/checksum_match.txt
+test -s batch_test/_tmp/fs_editing/checksum_match.txt
+
+stat batch_test/_tmp/fs_editing/sample.txt --json > batch_test/_tmp/fs_editing/stat.json
+grep '"readonly"' batch_test/_tmp/fs_editing/stat.json > batch_test/_tmp/fs_editing/stat_match.txt
+test -s batch_test/_tmp/fs_editing/stat_match.txt

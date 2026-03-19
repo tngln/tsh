@@ -1,0 +1,43 @@
+# Process and diagnostics smoke test
+# Requires launching tsh with TSH_ALLOW_EXTERNAL=cmd,cargo
+rm -r -f batch_test/_tmp/process_diag
+mkdir batch_test/_tmp/process_diag/proj/src
+
+run cmd /C echo hello-process > batch_test/_tmp/process_diag/run.txt
+test -s batch_test/_tmp/process_diag/run.txt
+
+capture cmd /C echo capture-process > batch_test/_tmp/process_diag/capture.txt
+grep capture-process batch_test/_tmp/process_diag/capture.txt > batch_test/_tmp/process_diag/capture_match.txt
+test -s batch_test/_tmp/process_diag/capture_match.txt
+
+spawn cmd /C "ping -n 2 127.0.0.1 > nul & echo waited" --tag waitjob
+jobs --all > batch_test/_tmp/process_diag/jobs_before_wait.txt
+grep waitjob batch_test/_tmp/process_diag/jobs_before_wait.txt > batch_test/_tmp/process_diag/jobs_before_wait_match.txt
+test -s batch_test/_tmp/process_diag/jobs_before_wait_match.txt
+wait 1 > batch_test/_tmp/process_diag/wait.txt
+test -s batch_test/_tmp/process_diag/wait.txt
+
+spawn cmd /C "ping -n 5 127.0.0.1 > nul & echo killed" --tag killjob
+kill 2 > batch_test/_tmp/process_diag/kill.txt
+jobs --all > batch_test/_tmp/process_diag/jobs_after_kill.txt
+grep killed batch_test/_tmp/process_diag/jobs_after_kill.txt > batch_test/_tmp/process_diag/jobs_after_kill_match.txt
+test -s batch_test/_tmp/process_diag/jobs_after_kill_match.txt
+
+parallel cmd /C echo one -- cmd /C echo two --json > batch_test/_tmp/process_diag/parallel.json
+grep '"succeeded"' batch_test/_tmp/process_diag/parallel.json > batch_test/_tmp/process_diag/parallel_match.txt
+test -s batch_test/_tmp/process_diag/parallel_match.txt
+
+write batch_test/_tmp/process_diag/proj/Cargo.toml "[package]\nname = \"diag-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"
+write batch_test/_tmp/process_diag/proj/src/main.rs "fn main() {\n    missing_symbol\n}\n"
+run cargo check --cwd batch_test/_tmp/process_diag/proj || echo cargo-check-failed > batch_test/_tmp/process_diag/cargo_failed.txt
+problems list --severity error --json > batch_test/_tmp/process_diag/problems.json
+grep '"tool": "cargo"' batch_test/_tmp/process_diag/problems.json > batch_test/_tmp/process_diag/problems_match.txt
+test -s batch_test/_tmp/process_diag/problems_match.txt
+
+proc-policy --json > batch_test/_tmp/process_diag/proc_policy.json
+grep '"allowed"' batch_test/_tmp/process_diag/proc_policy.json > batch_test/_tmp/process_diag/proc_policy_match.txt
+test -s batch_test/_tmp/process_diag/proc_policy_match.txt
+
+ps-log --json > batch_test/_tmp/process_diag/ps_log.json
+grep '"program": "cmd"' batch_test/_tmp/process_diag/ps_log.json > batch_test/_tmp/process_diag/ps_log_match.txt
+test -s batch_test/_tmp/process_diag/ps_log_match.txt

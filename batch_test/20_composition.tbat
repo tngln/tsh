@@ -1,0 +1,32 @@
+# Shell composition smoke test
+rm -r -f batch_test/_tmp/composition
+mkdir batch_test/_tmp/composition
+
+write batch_test/_tmp/composition/dupes.txt "banana\nbanana\napple\npear\n"
+write batch_test/_tmp/composition/numbers.txt "10\n2\n2\n1\n"
+
+cat batch_test/_tmp/composition/numbers.txt | sort -n -u > batch_test/_tmp/composition/sorted.txt
+grep 10 batch_test/_tmp/composition/sorted.txt > batch_test/_tmp/composition/sorted_match.txt
+test -s batch_test/_tmp/composition/sorted_match.txt
+
+cat batch_test/_tmp/composition/dupes.txt | uniq -c > batch_test/_tmp/composition/uniq.txt
+grep '2 banana' batch_test/_tmp/composition/uniq.txt > batch_test/_tmp/composition/uniq_match.txt
+test -s batch_test/_tmp/composition/uniq_match.txt
+
+echo "src/main.rs\nsrc/lib.rs" | where --contains main > batch_test/_tmp/composition/where.txt
+grep main batch_test/_tmp/composition/where.txt > batch_test/_tmp/composition/where_match.txt
+test -s batch_test/_tmp/composition/where_match.txt
+
+env FOO batch-value
+echo $FOO > batch_test/_tmp/composition/env.txt
+grep batch-value batch_test/_tmp/composition/env.txt > batch_test/_tmp/composition/env_match.txt
+test -s batch_test/_tmp/composition/env_match.txt
+
+test -n value && echo linked > batch_test/_tmp/composition/linked.txt
+test -z value || echo fallback > batch_test/_tmp/composition/fallback.txt
+test -s batch_test/_tmp/composition/linked.txt
+test -s batch_test/_tmp/composition/fallback.txt
+
+history > batch_test/_tmp/composition/history.txt
+grep 'env FOO batch-value' batch_test/_tmp/composition/history.txt > batch_test/_tmp/composition/history_match.txt
+test -s batch_test/_tmp/composition/history_match.txt

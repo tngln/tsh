@@ -1,4 +1,4 @@
-carguse crate::{
+use crate::{
     audit::{AuditEntry, format_timestamp},
     command::{
         Command, CommandContext, CommandOutcome, CommandRegistry, CommandSignature, FlagArg,

@@ -1,0 +1,32 @@
+# Search and navigation smoke test
+rm -r -f batch_test/_tmp/search_nav
+mkdir batch_test/_tmp/search_nav/src/nested
+
+write batch_test/_tmp/search_nav/src/main.rs "fn main() {\n    helper();\n}\n"
+write batch_test/_tmp/search_nav/src/lib.rs "pub fn helper() {}\n"
+write batch_test/_tmp/search_nav/src/nested/extra.rs "pub fn nested() {}\n"
+write batch_test/_tmp/search_nav/src/old.rs "fn old() {}\n"
+write batch_test/_tmp/search_nav/src/new.rs "fn new() {}\n"
+
+find batch_test/_tmp/search_nav --name "*.rs" > batch_test/_tmp/search_nav/find.txt
+test -s batch_test/_tmp/search_nav/find.txt
+
+tree batch_test/_tmp/search_nav/src --json > batch_test/_tmp/search_nav/tree.json
+grep '"children"' batch_test/_tmp/search_nav/tree.json > batch_test/_tmp/search_nav/tree_match.txt
+test -s batch_test/_tmp/search_nav/tree_match.txt
+
+outline batch_test/_tmp/search_nav/src/main.rs --json > batch_test/_tmp/search_nav/outline.json
+grep '"main"' batch_test/_tmp/search_nav/outline.json > batch_test/_tmp/search_nav/outline_match.txt
+test -s batch_test/_tmp/search_nav/outline_match.txt
+
+grep helper batch_test/_tmp/search_nav/src --json > batch_test/_tmp/search_nav/grep.json
+grep '"matches"' batch_test/_tmp/search_nav/grep.json > batch_test/_tmp/search_nav/grep_match.txt
+test -s batch_test/_tmp/search_nav/grep_match.txt
+
+diff batch_test/_tmp/search_nav/src/old.rs batch_test/_tmp/search_nav/src/new.rs --json > batch_test/_tmp/search_nav/diff.json
+grep '"hunks"' batch_test/_tmp/search_nav/diff.json > batch_test/_tmp/search_nav/diff_match.txt
+test -s batch_test/_tmp/search_nav/diff_match.txt
+
+path join batch_test/_tmp/search_nav src nested extra.rs > batch_test/_tmp/search_nav/path.txt
+grep 'batch_test/_tmp/search_nav/src/nested/extra.rs' batch_test/_tmp/search_nav/path.txt > batch_test/_tmp/search_nav/path_match.txt
+test -s batch_test/_tmp/search_nav/path_match.txt
