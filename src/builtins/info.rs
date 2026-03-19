@@ -1,10 +1,13 @@
+mod echo;
+mod exit;
+mod help;
+mod inspect;
+mod which;
+
 use crate::{
     capability::{CapabilityPolicy, display_path},
-    command::{
-        Command, CommandContext, CommandOutcome, CommandRegistry, CommandSignature, FlagArg,
-        FlagKind, PositionalArg,
-    },
-    output::{Output, OutputRecord, OutputValue},
+    command::{CommandRegistry, CommandSignature, FlagArg, FlagKind, PositionalArg},
+    output::{OutputRecord, OutputValue},
     typed_args::ArgType,
 };
 use std::{
@@ -13,200 +16,12 @@ use std::{
 };
 
 pub(crate) fn register(registry: &mut CommandRegistry) -> Result<(), String> {
-    registry.register(Box::new(EchoCommand))?;
-    registry.register(Box::new(WhichCommand))?;
-    registry.register(Box::new(InspectCommand))?;
-    registry.register(Box::new(HelpCommand))?;
-    registry.register(Box::new(ExitCommand))?;
+    echo::register(registry)?;
+    which::register(registry)?;
+    inspect::register(registry)?;
+    help::register(registry)?;
+    exit::register(registry)?;
     Ok(())
-}
-
-struct EchoCommand;
-
-impl Command for EchoCommand {
-    fn signature(&self) -> CommandSignature {
-        CommandSignature::new("echo", "print arguments back to the terminal")
-            .with_positionals(vec![PositionalArg::remaining(
-                "args",
-                ArgType::String,
-                "text to print",
-            )])
-            .with_examples(vec!["echo hello world"])
-    }
-
-    fn run(&self, ctx: &mut CommandContext<'_>) -> Result<CommandOutcome, String> {
-        let rendered = ctx.args.strings("args").unwrap_or_default().join(" ");
-        Ok(CommandOutcome::Continue(Output::text(format!(
-            "{rendered}\n"
-        ))))
-    }
-}
-
-struct WhichCommand;
-
-impl Command for WhichCommand {
-    fn signature(&self) -> CommandSignature {
-        CommandSignature::new(
-            "which",
-            "show whether a command is builtin, allowed, or blocked",
-        )
-        .with_positionals(vec![PositionalArg::required(
-            "command",
-            ArgType::String,
-            "command name",
-        )])
-        .with_examples(vec!["which pwd", "which cargo"])
-    }
-
-    fn run(&self, ctx: &mut CommandContext<'_>) -> Result<CommandOutcome, String> {
-        let command = ctx
-            .args
-            .string("command")
-            .expect("typed arguments guarantee required command name");
-
-        Ok(CommandOutcome::Continue(Output::text(format!(
-            "{}\n",
-            which_output(command, ctx.registry, ctx.policy)
-        ))))
-    }
-}
-
-struct InspectCommand;
-
-impl Command for InspectCommand {
-    fn signature(&self) -> CommandSignature {
-        CommandSignature::new("inspect", "print workspace and capability information")
-            .with_examples(vec!["inspect"])
-    }
-
-    fn run(&self, ctx: &mut CommandContext<'_>) -> Result<CommandOutcome, String> {
-        let mut lines = vec![
-            format!(
-                "workspace_root = {}",
-                display_path(ctx.policy.workspace_root())
-            ),
-            format!("cwd            = {}", ctx.display_path(ctx.cwd.as_path())),
-        ];
-
-        if ctx.policy.allowed_external_commands().is_empty() {
-            lines.push("external       = disabled".to_string());
-        } else {
-            let commands = ctx
-                .policy
-                .allowed_external_commands()
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ");
-            lines.push(format!("external       = {commands}"));
-        }
-
-        Ok(CommandOutcome::Continue(Output::text(format!(
-            "{}\n",
-            lines.join("\n")
-        ))))
-    }
-}
-
-struct HelpCommand;
-
-impl Command for HelpCommand {
-    fn signature(&self) -> CommandSignature {
-        CommandSignature::new("help", "show builtin command help")
-            .with_positionals(vec![PositionalArg::optional(
-                "command",
-                ArgType::String,
-                "builtin command name",
-            )])
-            .with_flags(vec![FlagArg::switch(
-                "list",
-                None,
-                "list command names only",
-            )])
-            .with_examples(vec!["help", "help pwd", "help --list", "help --json"])
-    }
-
-    fn run(&self, ctx: &mut CommandContext<'_>) -> Result<CommandOutcome, String> {
-        if ctx.args.flag_enabled("list") {
-            let names = ctx
-                .registry
-                .signatures()
-                .into_iter()
-                .map(|signature| signature.name.to_string())
-                .collect::<Vec<_>>();
-
-            return Ok(CommandOutcome::Continue(Output::text(format!(
-                "{}\n",
-                names.join("\n")
-            ))));
-        }
-
-        if let Some(command_name) = ctx.args.string("command") {
-            let command = ctx
-                .registry
-                .get(command_name)
-                .ok_or_else(|| format!("unknown builtin '{command_name}'"))?;
-            let signature = command.signature();
-
-            if ctx.output_mode != crate::output::OutputMode::Text {
-                let mut root = OutputRecord::new();
-                root.insert("command".to_string(), command_schema_value(&signature));
-                return Ok(CommandOutcome::Continue(Output::Value(OutputValue::from(
-                    root,
-                ))));
-            }
-
-            return Ok(CommandOutcome::Continue(Output::text(format!(
-                "{}\n",
-                render_command_help(&signature)
-            ))));
-        }
-
-        if ctx.output_mode != crate::output::OutputMode::Text {
-            let commands = ctx
-                .registry
-                .signatures()
-                .into_iter()
-                .map(|signature| command_schema_value(&signature))
-                .collect::<Vec<_>>();
-
-            let mut root = OutputRecord::new();
-            root.insert("commands".to_string(), OutputValue::from(commands));
-
-            return Ok(CommandOutcome::Continue(Output::Value(OutputValue::from(
-                root,
-            ))));
-        }
-
-        let mut lines = vec!["tsh builtins:".to_string()];
-        for signature in ctx.registry.signatures() {
-            lines.push(format!(
-                "  {:<22} {}",
-                signature.name, signature.description
-            ));
-        }
-        lines.push(String::new());
-        lines.push("Use 'help <command>' for detailed usage.".to_string());
-        lines.push("External commands are denied by default.".to_string());
-        lines.push("Use TSH_ALLOW_EXTERNAL=git,cargo,rustc to allow specific tools.".to_string());
-
-        Ok(CommandOutcome::Continue(Output::text(format!(
-            "{}\n",
-            lines.join("\n")
-        ))))
-    }
-}
-
-struct ExitCommand;
-
-impl Command for ExitCommand {
-    fn signature(&self) -> CommandSignature {
-        CommandSignature::new("exit", "leave the shell").with_examples(vec!["exit"])
-    }
-
-    fn run(&self, _ctx: &mut CommandContext<'_>) -> Result<CommandOutcome, String> {
-        Ok(CommandOutcome::Exit(Output::Nothing))
-    }
 }
 
 fn render_command_help(signature: &CommandSignature) -> String {
@@ -438,81 +253,4 @@ fn windows_candidates(command: &str) -> Vec<String> {
 #[cfg(not(windows))]
 fn windows_candidates(command: &str) -> Vec<String> {
     vec![command.to_string()]
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::{
-        builtins::test_support::execute_once,
-        command::CommandOutcome,
-        output::{Output, OutputMode},
-        parser::ParsedCommand,
-    };
-
-    #[test]
-    fn exports_help_schema_in_json_mode() {
-        let workspace_root = std::env::current_dir()
-            .expect("current directory should be available")
-            .canonicalize()
-            .expect("current directory should canonicalize");
-        let policy = crate::capability::CapabilityPolicy::from_env(workspace_root.clone());
-        let mut cwd = policy.workspace_root().to_path_buf();
-        let command = ParsedCommand {
-            program: "help".to_string(),
-            args: vec!["--json".to_string()],
-        };
-
-        let outcome = execute_once(&command, &mut cwd, &policy, OutputMode::Text)
-            .expect("help should execute successfully");
-
-        match outcome {
-            crate::builtins::BuiltinOutcome::Executed {
-                outcome: CommandOutcome::Continue(Output::Value(schema)),
-                output_mode,
-            } => {
-                assert_eq!(output_mode, OutputMode::Json);
-                let rendered = Output::Value(schema)
-                    .render(OutputMode::Json)
-                    .expect("schema should render")
-                    .expect("schema should produce json");
-                assert!(rendered.contains("\"commands\""));
-                assert!(rendered.contains("\"name\": \"pwd\""));
-                assert!(rendered.contains("\"flags\""));
-            }
-            _ => panic!("help should export a structured schema in json mode"),
-        }
-    }
-
-    #[test]
-    fn exports_single_command_help_schema_in_xml_mode() {
-        let workspace_root = std::env::current_dir()
-            .expect("current directory should be available")
-            .canonicalize()
-            .expect("current directory should canonicalize");
-        let policy = crate::capability::CapabilityPolicy::from_env(workspace_root.clone());
-        let mut cwd = policy.workspace_root().to_path_buf();
-        let command = ParsedCommand {
-            program: "help".to_string(),
-            args: vec!["pwd".to_string(), "--xml".to_string()],
-        };
-
-        let outcome = execute_once(&command, &mut cwd, &policy, OutputMode::Text)
-            .expect("help should execute successfully");
-
-        match outcome {
-            crate::builtins::BuiltinOutcome::Executed {
-                outcome: CommandOutcome::Continue(Output::Value(schema)),
-                output_mode,
-            } => {
-                assert_eq!(output_mode, OutputMode::Xml);
-                let rendered = Output::Value(schema)
-                    .render(OutputMode::Xml)
-                    .expect("schema should render")
-                    .expect("schema should produce xml");
-                assert!(rendered.contains("<command>"));
-                assert!(rendered.contains("<name>pwd</name>"));
-            }
-            _ => panic!("help should export a single command schema in xml mode"),
-        }
-    }
 }
