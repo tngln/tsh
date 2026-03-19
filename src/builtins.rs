@@ -11,6 +11,7 @@ use crate::{
     capability::CapabilityPolicy,
     command::{CommandContext, CommandOutcome, CommandRegistry},
     edit_state::EditState,
+    history::HistoryStore,
     output::OutputMode,
     parser::ParsedCommand,
     typed_args,
@@ -33,6 +34,7 @@ pub fn execute(
     default_output_mode: OutputMode,
     edit_state: &mut EditState,
     env_vars: &mut HashMap<String, String>,
+    history: &mut HistoryStore,
 ) -> Result<BuiltinOutcome, String> {
     execute_with_stdin(
         command,
@@ -41,6 +43,7 @@ pub fn execute(
         default_output_mode,
         edit_state,
         env_vars,
+        history,
         None,
     )
 }
@@ -52,6 +55,7 @@ pub(crate) fn execute_with_stdin(
     default_output_mode: OutputMode,
     edit_state: &mut EditState,
     env_vars: &mut HashMap<String, String>,
+    history: &mut HistoryStore,
     stdin: Option<&str>,
 ) -> Result<BuiltinOutcome, String> {
     let registry = registry()?;
@@ -69,6 +73,7 @@ pub(crate) fn execute_with_stdin(
         registry: &registry,
         edit_state,
         env_vars,
+        history,
         stdin,
         output_mode,
         args: parsed_args,

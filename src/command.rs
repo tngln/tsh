@@ -1,6 +1,7 @@
 use crate::{
     capability::{CapabilityPolicy, display_path},
     edit_state::EditState,
+    history::HistoryStore,
     output::{Output, OutputMode},
     typed_args::{ArgType, ParsedArgs},
 };
@@ -133,6 +134,7 @@ pub struct CommandContext<'a> {
     pub registry: &'a CommandRegistry,
     pub edit_state: &'a mut EditState,
     pub env_vars: &'a mut HashMap<String, String>,
+    pub history: &'a mut HistoryStore,
     pub stdin: Option<&'a str>,
     pub output_mode: OutputMode,
     pub args: ParsedArgs,
@@ -211,6 +213,7 @@ mod tests {
     use crate::{
         capability::CapabilityPolicy,
         edit_state::EditState,
+        history::HistoryStore,
         output::{Output, OutputMode},
         typed_args::ParsedArgs,
     };
@@ -262,6 +265,7 @@ mod tests {
             registry: &registry,
             edit_state: &mut EditState::new(),
             env_vars: &mut HashMap::new(),
+            history: &mut HistoryStore::new(),
             stdin: None,
             output_mode: OutputMode::Text,
             args: ParsedArgs::default(),

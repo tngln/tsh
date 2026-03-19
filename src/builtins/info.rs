@@ -2,6 +2,7 @@ mod echo;
 mod env;
 mod exit;
 mod help;
+mod history;
 mod inspect;
 mod which;
 
@@ -21,6 +22,7 @@ pub(crate) fn register(registry: &mut CommandRegistry) -> Result<(), String> {
     env::register(registry)?;
     which::register(registry)?;
     inspect::register(registry)?;
+    history::register(registry)?;
     help::register(registry)?;
     exit::register(registry)?;
     Ok(())

@@ -3,6 +3,7 @@ mod capability;
 mod command;
 mod edit_state;
 mod glob;
+mod history;
 mod output;
 mod parser;
 mod shell;

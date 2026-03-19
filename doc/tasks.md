@@ -307,7 +307,7 @@
     - 单测覆盖展开边界和转义交互
     - 集成测试覆盖 `$?` 与 `env VAR=value`
 
-- [ ] `T3.6` 实现 `history`
+- [x] `T3.6` 实现 `history`
   - Priority: `P2`
   - Deliverables: `framework / command`, `tests / docs integration`
   - Goal: 为交互式 shell 提供 session 级复盘入口。

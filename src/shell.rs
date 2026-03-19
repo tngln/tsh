@@ -4,6 +4,7 @@ use crate::{
     command::CommandOutcome,
     edit_state::EditState,
     glob::expand_command_globs,
+    history::HistoryStore,
     output::OutputMode,
     parser::{
         self, ControlOperator, ParsedCommand, ParsedLine, ParsedPipeline, ParsedRedirect,
@@ -16,6 +17,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::SystemTime,
 };
 
 pub struct Shell {
@@ -24,6 +26,7 @@ pub struct Shell {
     default_output_mode: OutputMode,
     edit_state: EditState,
     env_vars: HashMap<String, String>,
+    history: HistoryStore,
     last_exit_status: i32,
 }
 
@@ -56,6 +59,7 @@ impl Shell {
             default_output_mode: OutputMode::from_env()?,
             edit_state: EditState::new(),
             env_vars: std::env::vars().collect(),
+            history: HistoryStore::new(),
             last_exit_status: 0,
         })
     }
@@ -92,18 +96,31 @@ impl Shell {
                 continue;
             };
 
+            let started_at = SystemTime::now();
             match self.execute_parsed_line(parsed) {
                 Ok(result) => {
                     for output in result.outputs {
                         print!("{output}");
                     }
                     self.last_exit_status = result.status;
+                    let _ = self.history.record(
+                        line.to_string(),
+                        started_at,
+                        started_at.elapsed().unwrap_or_default(),
+                        result.status,
+                    );
                     if !result.continue_shell {
                         break;
                     }
                 }
                 Err(error) => {
                     self.last_exit_status = 1;
+                    let _ = self.history.record(
+                        line.to_string(),
+                        started_at,
+                        started_at.elapsed().unwrap_or_default(),
+                        1,
+                    );
                     eprintln!("error: {error}");
                 }
             }
@@ -187,6 +204,7 @@ impl Shell {
             self.default_output_mode,
             &mut self.edit_state,
             &mut self.env_vars,
+            &mut self.history,
             stdin,
         )? {
             BuiltinOutcome::Executed {
@@ -282,12 +300,19 @@ impl Shell {
 
     #[cfg(test)]
     fn execute_line_for_test(&mut self, line: &str) -> Result<LineExecution, String> {
+        let started_at = SystemTime::now();
         let parsed =
             parser::parse_compound_line_with_env(line, &self.env_vars, self.last_exit_status)?;
         match parsed {
             Some(parsed) => {
                 let result = self.execute_parsed_line(parsed)?;
                 self.last_exit_status = result.status;
+                let _ = self.history.record(
+                    line.to_string(),
+                    started_at,
+                    started_at.elapsed().unwrap_or_default(),
+                    result.status,
+                );
                 Ok(result)
             }
             None => Ok(LineExecution {
@@ -451,5 +476,20 @@ mod tests {
             .execute_line_for_test("echo $FOO $?")
             .expect("variable expansion should succeed");
         assert_eq!(result.outputs, vec!["bar 0\n".to_string()]);
+    }
+
+    #[test]
+    fn records_top_level_history_entries() {
+        let dirs = TestDirs::new();
+        let mut shell = shell_for(&dirs.root);
+        shell
+            .execute_line_for_test("echo one")
+            .expect("first command should succeed");
+        shell
+            .execute_line_for_test("echo two")
+            .expect("second command should succeed");
+        assert_eq!(shell.history.entries().len(), 2);
+        assert_eq!(shell.history.entries()[0].command, "echo one");
+        assert_eq!(shell.history.entries()[1].command, "echo two");
     }
 }

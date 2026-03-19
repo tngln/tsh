@@ -1,6 +1,7 @@
 use crate::{
     builtins::{BuiltinOutcome, execute, execute_with_stdin},
     edit_state::EditState,
+    history::HistoryStore,
     output::OutputMode,
     parser::ParsedCommand,
 };
@@ -58,6 +59,7 @@ pub(crate) fn execute_once(
         output_mode,
         &mut EditState::new(),
         &mut HashMap::new(),
+        &mut HistoryStore::new(),
     )
 }
 
@@ -76,6 +78,7 @@ pub(crate) fn execute_with_input(
         output_mode,
         edit_state,
         &mut HashMap::new(),
+        &mut HistoryStore::new(),
         stdin,
     )
 }

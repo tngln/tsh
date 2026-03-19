@@ -95,6 +95,7 @@ mod tests {
     use crate::{
         builtins::test_support::{TestDirs, canonical},
         edit_state::EditState,
+        history::HistoryStore,
         output::{Output, OutputMode},
         parser::ParsedCommand,
     };
@@ -113,6 +114,7 @@ mod tests {
             OutputMode::Text,
             &mut EditState::new(),
             env_vars,
+            &mut HistoryStore::new(),
             None,
         )
     }
