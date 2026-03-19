@@ -33,7 +33,9 @@ impl Command for MkdirCommand {
 
         let mut created = Vec::new();
         for raw in paths {
-            let path = ctx.policy.resolve_path(ctx.cwd.as_path(), Some(raw))?;
+            let path = ctx
+                .policy
+                .resolve_path_for_write(ctx.cwd.as_path(), Some(raw))?;
             let display_path = ctx.display_path(&path);
             fs::create_dir_all(&path)
                 .map_err(|error| format!("failed to create '{display_path}': {error}"))?;

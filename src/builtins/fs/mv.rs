@@ -42,8 +42,10 @@ impl Command for MvCommand {
             .expect("typed arguments guarantee required dst");
         let src_path = ctx
             .policy
-            .resolve_existing_path(ctx.cwd.as_path(), Some(src))?;
-        let dst_path = ctx.policy.resolve_path(ctx.cwd.as_path(), Some(dst))?;
+            .resolve_existing_path_for_write(ctx.cwd.as_path(), Some(src))?;
+        let dst_path = ctx
+            .policy
+            .resolve_path_for_write(ctx.cwd.as_path(), Some(dst))?;
         let src_display = ctx.display_path(&src_path);
         let dst_display = ctx.display_path(&dst_path);
 

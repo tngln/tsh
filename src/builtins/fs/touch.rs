@@ -31,7 +31,9 @@ impl Command for TouchCommand {
             .args
             .string("path")
             .expect("typed arguments guarantee required path");
-        let path = ctx.policy.resolve_path(ctx.cwd.as_path(), Some(raw))?;
+        let path = ctx
+            .policy
+            .resolve_path_for_write(ctx.cwd.as_path(), Some(raw))?;
         let display_path = ctx.display_path(&path);
         let created = !path.exists();
         ensure_parent_directory(&path, &display_path)?;
@@ -68,6 +70,7 @@ mod tests {
         output::OutputMode,
         parser::ParsedCommand,
     };
+    use std::fs;
 
     #[test]
     fn touch_creates_missing_files_and_parent_directories() {
@@ -82,5 +85,27 @@ mod tests {
         execute_once(&command, &mut cwd, &policy, OutputMode::Text).expect("touch should succeed");
 
         assert!(dirs.root.join("src").join("new_module.rs").is_file());
+    }
+
+    #[test]
+    fn touch_respects_read_only_policy_rules() {
+        let dirs = TestDirs::new();
+        fs::write(
+            dirs.root.join(".tsh-policy.toml"),
+            "[paths]\nread_only = [\"readonly.txt\"]\n",
+        )
+        .expect("policy file should be written");
+        let policy =
+            crate::capability::CapabilityPolicy::load(canonical(&dirs.root)).expect("policy");
+        let mut cwd = canonical(&dirs.root);
+        let command = ParsedCommand {
+            program: "touch".to_string(),
+            args: vec!["readonly.txt".to_string()],
+        };
+
+        let error = execute_once(&command, &mut cwd, &policy, OutputMode::Text)
+            .expect_err("touch should honor read-only rules");
+
+        assert!(error.contains("read-only"));
     }
 }

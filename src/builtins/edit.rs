@@ -57,7 +57,9 @@ impl Command for WriteCommand {
             .args
             .string("path")
             .expect("typed arguments guarantee required path");
-        let path = ctx.policy.resolve_path(ctx.cwd.as_path(), Some(target))?;
+        let path = ctx
+            .policy
+            .resolve_path_for_write(ctx.cwd.as_path(), Some(target))?;
         let display_path = ctx.display_path(&path);
         let snapshot = snapshot_for_path(&path, &display_path)?;
 
@@ -130,7 +132,7 @@ impl Command for InsertCommand {
             .expect("typed arguments guarantee required path");
         let path = ctx
             .policy
-            .resolve_existing_path(ctx.cwd.as_path(), Some(target))?;
+            .resolve_existing_path_for_write(ctx.cwd.as_path(), Some(target))?;
         let display_path = ctx.display_path(&path);
         let snapshot = snapshot_for_path(&path, &display_path)?;
         let original = text_io::read_text_file(&path, &display_path)?;
@@ -208,7 +210,7 @@ impl Command for ReplaceCommand {
             .expect("typed arguments guarantee required path");
         let path = ctx
             .policy
-            .resolve_existing_path(ctx.cwd.as_path(), Some(target))?;
+            .resolve_existing_path_for_write(ctx.cwd.as_path(), Some(target))?;
         let display_path = ctx.display_path(&path);
         let snapshot = snapshot_for_path(&path, &display_path)?;
         let original = text_io::read_text_file(&path, &display_path)?;
@@ -299,7 +301,7 @@ impl Command for DeleteCommand {
             .expect("typed arguments guarantee required path");
         let path = ctx
             .policy
-            .resolve_existing_path(ctx.cwd.as_path(), Some(target))?;
+            .resolve_existing_path_for_write(ctx.cwd.as_path(), Some(target))?;
         let display_path = ctx.display_path(&path);
         let snapshot = snapshot_for_path(&path, &display_path)?;
         let original = text_io::read_text_file(&path, &display_path)?;
@@ -364,7 +366,9 @@ impl Command for UndoCommand {
             .args
             .string("path")
             .expect("typed arguments guarantee required path");
-        let path = ctx.policy.resolve_path(ctx.cwd.as_path(), Some(target))?;
+        let path = ctx
+            .policy
+            .resolve_path_for_write(ctx.cwd.as_path(), Some(target))?;
         let display_path = ctx.display_path(&path);
         let snapshot = ctx
             .edit_state
@@ -438,7 +442,7 @@ impl Command for PatchCommand {
             .expect("typed arguments guarantee required path");
         let path = ctx
             .policy
-            .resolve_existing_path(ctx.cwd.as_path(), Some(target))?;
+            .resolve_existing_path_for_write(ctx.cwd.as_path(), Some(target))?;
         let display_path = ctx.display_path(&path);
         let original = text_io::read_text_file(&path, &display_path)?;
         let snapshot = snapshot_for_path(&path, &display_path)?;
@@ -792,7 +796,7 @@ impl<'a> WorkingTree<'a> {
             "write" => {
                 let path = self
                     .policy
-                    .resolve_path(self.cwd, Some(edit.path.as_str()))?;
+                    .resolve_path_for_write(self.cwd, Some(edit.path.as_str()))?;
                 let content = edit.content.clone().unwrap_or_default();
                 self.ensure_loaded(&path)?;
                 let file = self.files.get_mut(&path).expect("file should be loaded");
@@ -801,7 +805,7 @@ impl<'a> WorkingTree<'a> {
             "insert" => {
                 let path = self
                     .policy
-                    .resolve_path(self.cwd, Some(edit.path.as_str()))?;
+                    .resolve_path_for_write(self.cwd, Some(edit.path.as_str()))?;
                 let line = parse_insert_line(
                     edit.line
                         .ok_or_else(|| "insert edit requires 'line'".to_string())?,
@@ -817,7 +821,7 @@ impl<'a> WorkingTree<'a> {
             "replace" => {
                 let path = self
                     .policy
-                    .resolve_path(self.cwd, Some(edit.path.as_str()))?;
+                    .resolve_path_for_write(self.cwd, Some(edit.path.as_str()))?;
                 let start = parse_positive_line_number(
                     edit.start
                         .ok_or_else(|| "replace edit requires 'start'".to_string())?,
@@ -840,7 +844,7 @@ impl<'a> WorkingTree<'a> {
             "delete" => {
                 let path = self
                     .policy
-                    .resolve_path(self.cwd, Some(edit.path.as_str()))?;
+                    .resolve_path_for_write(self.cwd, Some(edit.path.as_str()))?;
                 let start = parse_positive_line_number(
                     edit.start
                         .ok_or_else(|| "delete edit requires 'start'".to_string())?,
@@ -862,7 +866,7 @@ impl<'a> WorkingTree<'a> {
             "delete_file" => {
                 let path = self
                     .policy
-                    .resolve_path(self.cwd, Some(edit.path.as_str()))?;
+                    .resolve_path_for_write(self.cwd, Some(edit.path.as_str()))?;
                 self.ensure_loaded(&path)?;
                 let file = self.files.get_mut(&path).expect("file should be loaded");
                 file.current = UndoEntry::Missing;

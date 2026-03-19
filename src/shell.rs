@@ -1,4 +1,5 @@
 use crate::{
+    audit::AuditLogger,
     builtins::{self, BuiltinOutcome},
     capability::{CapabilityPolicy, display_path},
     command::CommandOutcome,
@@ -27,6 +28,7 @@ pub struct Shell {
     edit_state: EditState,
     env_vars: HashMap<String, String>,
     history: HistoryStore,
+    audit: AuditLogger,
     last_exit_status: i32,
 }
 
@@ -53,6 +55,7 @@ struct LineExecution {
 
 impl Shell {
     pub fn new(_workspace_root: PathBuf, policy: CapabilityPolicy) -> Result<Self, String> {
+        let audit = AuditLogger::new(policy.workspace_root());
         Ok(Self {
             cwd: policy.workspace_root().to_path_buf(),
             policy,
@@ -60,6 +63,7 @@ impl Shell {
             edit_state: EditState::new(),
             env_vars: std::env::vars().collect(),
             history: HistoryStore::new(),
+            audit,
             last_exit_status: 0,
         })
     }
@@ -90,43 +94,99 @@ impl Shell {
             }
 
             let line = line.trim();
-            let Some(parsed) =
-                parser::parse_compound_line_with_env(line, &self.env_vars, self.last_exit_status)?
-            else {
+            if line.is_empty() {
                 continue;
-            };
+            }
 
-            let started_at = SystemTime::now();
-            match self.execute_parsed_line(parsed) {
+            match self.execute_top_level_line(line, true) {
                 Ok(result) => {
                     for output in result.outputs {
                         print!("{output}");
                     }
-                    self.last_exit_status = result.status;
-                    let _ = self.history.record(
-                        line.to_string(),
-                        started_at,
-                        started_at.elapsed().unwrap_or_default(),
-                        result.status,
-                    );
                     if !result.continue_shell {
                         break;
                     }
                 }
-                Err(error) => {
-                    self.last_exit_status = 1;
-                    let _ = self.history.record(
-                        line.to_string(),
-                        started_at,
-                        started_at.elapsed().unwrap_or_default(),
-                        1,
-                    );
-                    eprintln!("error: {error}");
-                }
+                Err(error) => eprintln!("error: {error}"),
             }
         }
 
         Ok(())
+    }
+
+    pub fn run_command(&mut self, line: &str) -> Result<i32, String> {
+        let result = self.execute_top_level_line(line.trim(), true)?;
+        for output in result.outputs {
+            print!("{output}");
+        }
+        Ok(result.status)
+    }
+
+    pub fn run_batch(&mut self, script: &str) -> Result<i32, String> {
+        let mut last_status = 0;
+        for raw_line in script.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() {
+                continue;
+            }
+
+            let result = self.execute_top_level_line(line, true)?;
+            for output in result.outputs {
+                print!("{output}");
+            }
+            last_status = result.status;
+            if !result.continue_shell || result.status != 0 {
+                break;
+            }
+        }
+
+        Ok(last_status)
+    }
+
+    fn execute_top_level_line(
+        &mut self,
+        line: &str,
+        record_history: bool,
+    ) -> Result<LineExecution, String> {
+        let started_at = SystemTime::now();
+        let parsed =
+            parser::parse_compound_line_with_env(line, &self.env_vars, self.last_exit_status)?;
+        let Some(parsed) = parsed else {
+            return Ok(LineExecution {
+                outputs: Vec::new(),
+                continue_shell: true,
+                status: 0,
+            });
+        };
+
+        match self.execute_parsed_line(parsed) {
+            Ok(result) => {
+                self.last_exit_status = result.status;
+                let duration = started_at.elapsed().unwrap_or_default();
+                if record_history {
+                    let _ =
+                        self.history
+                            .record(line.to_string(), started_at, duration, result.status);
+                }
+                let _ =
+                    self.audit
+                        .log_command(line.to_string(), started_at, duration, result.status);
+                Ok(result)
+            }
+            Err(error) => {
+                self.last_exit_status = 1;
+                let duration = started_at.elapsed().unwrap_or_default();
+                if record_history {
+                    let _ = self
+                        .history
+                        .record(line.to_string(), started_at, duration, 1);
+                }
+                let _ = self
+                    .audit
+                    .log_command(line.to_string(), started_at, duration, 1);
+                Err(error)
+            }
+        }
     }
 
     fn execute_parsed_line(&mut self, line: ParsedLine) -> Result<LineExecution, String> {
@@ -244,7 +304,7 @@ impl Shell {
     fn apply_redirect(&self, redirect: &ParsedRedirect, content: &str) -> Result<(), String> {
         let path = self
             .policy
-            .resolve_path(self.cwd.as_path(), Some(&redirect.path))?;
+            .resolve_path_for_write(self.cwd.as_path(), Some(&redirect.path))?;
         let display_path = self.display_path(&path);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|error| {
@@ -301,27 +361,7 @@ impl Shell {
 
     #[cfg(test)]
     fn execute_line_for_test(&mut self, line: &str) -> Result<LineExecution, String> {
-        let started_at = SystemTime::now();
-        let parsed =
-            parser::parse_compound_line_with_env(line, &self.env_vars, self.last_exit_status)?;
-        match parsed {
-            Some(parsed) => {
-                let result = self.execute_parsed_line(parsed)?;
-                self.last_exit_status = result.status;
-                let _ = self.history.record(
-                    line.to_string(),
-                    started_at,
-                    started_at.elapsed().unwrap_or_default(),
-                    result.status,
-                );
-                Ok(result)
-            }
-            None => Ok(LineExecution {
-                outputs: Vec::new(),
-                continue_shell: true,
-                status: 0,
-            }),
-        }
+        self.execute_top_level_line(line, true)
     }
 }
 
@@ -515,5 +555,28 @@ mod tests {
         assert_eq!(shell.history.entries().len(), 2);
         assert_eq!(shell.history.entries()[0].command, "echo one");
         assert_eq!(shell.history.entries()[1].command, "echo two");
+    }
+
+    #[test]
+    fn batch_stops_on_first_non_zero_status() {
+        let dirs = TestDirs::new();
+        let mut shell = shell_for(&dirs.root);
+        let status = shell
+            .run_batch("echo one\ntest left = right\necho two\n")
+            .expect("batch should execute");
+        assert_eq!(status, 1);
+        assert_eq!(shell.history.entries().len(), 2);
+        assert_eq!(shell.history.entries()[1].command, "test left = right");
+    }
+
+    #[test]
+    fn writes_audit_entries_for_top_level_commands() {
+        let dirs = TestDirs::new();
+        let mut shell = shell_for(&dirs.root);
+        shell.run_command("echo audit").expect("command should run");
+        let content =
+            fs::read_to_string(shell.audit.path()).expect("audit log should be written to disk");
+        assert!(content.contains("\"event\":\"command\""));
+        assert!(content.contains("\"command\":\"echo audit\""));
     }
 }

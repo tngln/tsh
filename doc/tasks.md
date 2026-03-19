@@ -351,7 +351,7 @@
 
 ### Governance & Execution
 
-- [ ] `T4.1` 引入 `.tsh-policy.toml` 与策略加载模型
+- [x] `T4.1` 引入 `.tsh-policy.toml` 与策略加载模型
   - Priority: `P0`
   - Deliverables: `parser / output / policy / process`, `tests / docs integration`
   - Goal: 用文件化策略替代仅靠环境变量的简单 allowlist，形成可配置治理基础。
@@ -365,7 +365,7 @@
     - 单测覆盖配置解析和优先级
     - 集成测试覆盖允许、拒绝和只读路径场景
 
-- [ ] `T4.2` 实现审计日志基础
+- [x] `T4.2` 实现审计日志基础
   - Priority: `P1`
   - Deliverables: `parser / output / policy / process`
   - Goal: 为关键命令和后续外部进程提供可追溯事件流。
@@ -379,7 +379,7 @@
     - 集成测试覆盖日志写入与基本字段
     - 回归测试覆盖日志路径不可写时的行为
 
-- [ ] `T4.3` 实现非交互执行入口：`-c` / `--batch` / `--stdin`
+- [x] `T4.3` 实现非交互执行入口：`-c` / `--batch` / `--stdin`
   - Priority: `P1`
   - Deliverables: `framework / command`, `tests / docs integration`
   - Goal: 让 tsh 除 REPL 外也能以单命令和批处理模式运行。

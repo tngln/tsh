@@ -37,7 +37,9 @@ impl Command for RmCommand {
             .args
             .string("path")
             .expect("typed arguments guarantee required path");
-        let path = ctx.policy.resolve_path(ctx.cwd.as_path(), Some(raw))?;
+        let path = ctx
+            .policy
+            .resolve_path_for_write(ctx.cwd.as_path(), Some(raw))?;
         let display_path = ctx.display_path(&path);
 
         if !path.exists() {
