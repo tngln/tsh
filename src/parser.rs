@@ -1,4 +1,5 @@
 use crate::output::OutputMode;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedCommand {
@@ -54,7 +55,15 @@ enum Token {
 }
 
 pub fn parse_line(input: &str) -> Result<Option<ParsedCommand>, String> {
-    let parsed = parse_compound_line(input)?;
+    parse_line_with_env(input, &HashMap::new(), 0)
+}
+
+pub fn parse_line_with_env(
+    input: &str,
+    env_vars: &HashMap<String, String>,
+    last_exit_status: i32,
+) -> Result<Option<ParsedCommand>, String> {
+    let parsed = parse_compound_line_with_env(input, env_vars, last_exit_status)?;
     let Some(parsed) = parsed else {
         return Ok(None);
     };
@@ -76,7 +85,15 @@ pub fn parse_line(input: &str) -> Result<Option<ParsedCommand>, String> {
 }
 
 pub fn parse_compound_line(input: &str) -> Result<Option<ParsedLine>, String> {
-    let tokens = tokenize(input)?;
+    parse_compound_line_with_env(input, &HashMap::new(), 0)
+}
+
+pub fn parse_compound_line_with_env(
+    input: &str,
+    env_vars: &HashMap<String, String>,
+    last_exit_status: i32,
+) -> Result<Option<ParsedLine>, String> {
+    let tokens = tokenize(input, env_vars, last_exit_status)?;
     if tokens.is_empty() {
         return Ok(None);
     }
@@ -249,7 +266,11 @@ fn token_label(token: &Token) -> String {
     }
 }
 
-fn tokenize(input: &str) -> Result<Vec<Token>, String> {
+fn tokenize(
+    input: &str,
+    env_vars: &HashMap<String, String>,
+    last_exit_status: i32,
+) -> Result<Vec<Token>, String> {
     #[derive(Copy, Clone)]
     enum State {
         Normal,
@@ -272,12 +293,17 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                         token_open = false;
                     }
                 }
+                '#' if !token_open => break,
                 '\'' => {
                     state = State::SingleQuoted;
                     token_open = true;
                 }
                 '"' => {
                     state = State::DoubleQuoted;
+                    token_open = true;
+                }
+                '$' => {
+                    token.push_str(&expand_variable(&mut chars, env_vars, last_exit_status)?);
                     token_open = true;
                 }
                 '\\' => {
@@ -341,6 +367,9 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
             }
             State::DoubleQuoted => match ch {
                 '"' => state = State::Normal,
+                '$' => {
+                    token.push_str(&expand_variable(&mut chars, env_vars, last_exit_status)?);
+                }
                 '\\' => {
                     let escaped = chars
                         .next()
@@ -371,13 +400,60 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
     }
 }
 
+fn expand_variable(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    env_vars: &HashMap<String, String>,
+    last_exit_status: i32,
+) -> Result<String, String> {
+    match chars.peek().copied() {
+        Some('?') => {
+            chars.next();
+            Ok(last_exit_status.to_string())
+        }
+        Some('{') => {
+            chars.next();
+            let mut name = String::new();
+            while let Some(ch) = chars.next() {
+                if ch == '}' {
+                    return Ok(env_vars.get(&name).cloned().unwrap_or_default());
+                }
+                name.push(ch);
+            }
+            Err("unterminated variable expansion".to_string())
+        }
+        Some(ch) if is_variable_start(ch) => {
+            let mut name = String::new();
+            while let Some(ch) = chars.peek().copied() {
+                if is_variable_continue(ch) {
+                    name.push(ch);
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            Ok(env_vars.get(&name).cloned().unwrap_or_default())
+        }
+        _ => Ok("$".to_string()),
+    }
+}
+
+fn is_variable_start(ch: char) -> bool {
+    ch == '_' || ch.is_ascii_alphabetic()
+}
+
+fn is_variable_continue(ch: char) -> bool {
+    ch == '_' || ch.is_ascii_alphanumeric()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         ControlOperator, ParsedCommand, ParsedRedirect, ParsedSegment, RedirectMode,
-        extract_output_mode, parse_compound_line, parse_line,
+        extract_output_mode, parse_compound_line, parse_compound_line_with_env, parse_line,
+        parse_line_with_env,
     };
     use crate::output::OutputMode;
+    use std::collections::HashMap;
 
     #[test]
     fn parses_simple_commands() {
@@ -399,6 +475,36 @@ mod tests {
             Some(ParsedCommand {
                 program: "echo".to_string(),
                 args: vec!["hello world".to_string(), "".to_string()],
+            })
+        );
+    }
+
+    #[test]
+    fn expands_variables_and_comments() {
+        let mut env = HashMap::new();
+        env.insert("FOO".to_string(), "bar".to_string());
+        let parsed = parse_compound_line_with_env("echo $FOO ${FOO} $? # comment", &env, 17)
+            .expect("parse should succeed")
+            .expect("line should exist");
+        assert_eq!(
+            parsed.segments[0].pipeline.commands[0],
+            ParsedCommand {
+                program: "echo".to_string(),
+                args: vec!["bar".to_string(), "bar".to_string(), "17".to_string()],
+            }
+        );
+    }
+
+    #[test]
+    fn does_not_expand_single_quoted_variables() {
+        let mut env = HashMap::new();
+        env.insert("FOO".to_string(), "bar".to_string());
+        let parsed = parse_line_with_env("echo '$FOO'", &env, 0).expect("parse should succeed");
+        assert_eq!(
+            parsed,
+            Some(ParsedCommand {
+                program: "echo".to_string(),
+                args: vec!["$FOO".to_string()],
             })
         );
     }

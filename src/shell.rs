@@ -11,6 +11,7 @@ use crate::{
     },
 };
 use std::{
+    collections::HashMap,
     fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -22,6 +23,8 @@ pub struct Shell {
     policy: CapabilityPolicy,
     default_output_mode: OutputMode,
     edit_state: EditState,
+    env_vars: HashMap<String, String>,
+    last_exit_status: i32,
 }
 
 #[derive(Debug)]
@@ -52,6 +55,8 @@ impl Shell {
             policy,
             default_output_mode: OutputMode::from_env()?,
             edit_state: EditState::new(),
+            env_vars: std::env::vars().collect(),
+            last_exit_status: 0,
         })
     }
 
@@ -81,7 +86,9 @@ impl Shell {
             }
 
             let line = line.trim();
-            let Some(parsed) = parser::parse_compound_line(line)? else {
+            let Some(parsed) =
+                parser::parse_compound_line_with_env(line, &self.env_vars, self.last_exit_status)?
+            else {
                 continue;
             };
 
@@ -90,11 +97,15 @@ impl Shell {
                     for output in result.outputs {
                         print!("{output}");
                     }
+                    self.last_exit_status = result.status;
                     if !result.continue_shell {
                         break;
                     }
                 }
-                Err(error) => eprintln!("error: {error}"),
+                Err(error) => {
+                    self.last_exit_status = 1;
+                    eprintln!("error: {error}");
+                }
             }
         }
 
@@ -175,6 +186,7 @@ impl Shell {
             &self.policy,
             self.default_output_mode,
             &mut self.edit_state,
+            &mut self.env_vars,
             stdin,
         )? {
             BuiltinOutcome::Executed {
@@ -249,6 +261,8 @@ impl Shell {
         let status = Command::new(&command.program)
             .args(&command.args)
             .current_dir(&self.cwd)
+            .env_clear()
+            .envs(&self.env_vars)
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
@@ -268,9 +282,14 @@ impl Shell {
 
     #[cfg(test)]
     fn execute_line_for_test(&mut self, line: &str) -> Result<LineExecution, String> {
-        let parsed = parser::parse_compound_line(line)?;
+        let parsed =
+            parser::parse_compound_line_with_env(line, &self.env_vars, self.last_exit_status)?;
         match parsed {
-            Some(parsed) => self.execute_parsed_line(parsed),
+            Some(parsed) => {
+                let result = self.execute_parsed_line(parsed)?;
+                self.last_exit_status = result.status;
+                Ok(result)
+            }
             None => Ok(LineExecution {
                 outputs: Vec::new(),
                 continue_shell: true,
@@ -419,5 +438,18 @@ mod tests {
             .execute_line_for_test("cat src/*.rs")
             .expect_err("empty globs should fail");
         assert!(error.contains("matched no paths"));
+    }
+
+    #[test]
+    fn expands_session_variables_and_last_exit_status() {
+        let dirs = TestDirs::new();
+        let mut shell = shell_for(&dirs.root);
+        shell
+            .execute_line_for_test("env FOO bar")
+            .expect("env set should succeed");
+        let result = shell
+            .execute_line_for_test("echo $FOO $?")
+            .expect("variable expansion should succeed");
+        assert_eq!(result.outputs, vec!["bar 0\n".to_string()]);
     }
 }

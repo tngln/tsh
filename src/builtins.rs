@@ -15,7 +15,7 @@ use crate::{
     parser::ParsedCommand,
     typed_args,
 };
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 #[derive(Debug)]
 pub enum BuiltinOutcome {
@@ -32,8 +32,17 @@ pub fn execute(
     policy: &CapabilityPolicy,
     default_output_mode: OutputMode,
     edit_state: &mut EditState,
+    env_vars: &mut HashMap<String, String>,
 ) -> Result<BuiltinOutcome, String> {
-    execute_with_stdin(command, cwd, policy, default_output_mode, edit_state, None)
+    execute_with_stdin(
+        command,
+        cwd,
+        policy,
+        default_output_mode,
+        edit_state,
+        env_vars,
+        None,
+    )
 }
 
 pub(crate) fn execute_with_stdin(
@@ -42,6 +51,7 @@ pub(crate) fn execute_with_stdin(
     policy: &CapabilityPolicy,
     default_output_mode: OutputMode,
     edit_state: &mut EditState,
+    env_vars: &mut HashMap<String, String>,
     stdin: Option<&str>,
 ) -> Result<BuiltinOutcome, String> {
     let registry = registry()?;
@@ -58,6 +68,7 @@ pub(crate) fn execute_with_stdin(
         policy,
         registry: &registry,
         edit_state,
+        env_vars,
         stdin,
         output_mode,
         args: parsed_args,

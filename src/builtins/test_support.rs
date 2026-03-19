@@ -5,6 +5,7 @@ use crate::{
     parser::ParsedCommand,
 };
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -50,7 +51,14 @@ pub(crate) fn execute_once(
     policy: &crate::capability::CapabilityPolicy,
     output_mode: OutputMode,
 ) -> Result<BuiltinOutcome, String> {
-    execute(command, cwd, policy, output_mode, &mut EditState::new())
+    execute(
+        command,
+        cwd,
+        policy,
+        output_mode,
+        &mut EditState::new(),
+        &mut HashMap::new(),
+    )
 }
 
 pub(crate) fn execute_with_input(
@@ -61,5 +69,13 @@ pub(crate) fn execute_with_input(
     edit_state: &mut EditState,
     stdin: Option<&str>,
 ) -> Result<BuiltinOutcome, String> {
-    execute_with_stdin(command, cwd, policy, output_mode, edit_state, stdin)
+    execute_with_stdin(
+        command,
+        cwd,
+        policy,
+        output_mode,
+        edit_state,
+        &mut HashMap::new(),
+        stdin,
+    )
 }

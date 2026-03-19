@@ -1,4 +1,5 @@
 mod echo;
+mod env;
 mod exit;
 mod help;
 mod inspect;
@@ -11,12 +12,13 @@ use crate::{
     typed_args::ArgType,
 };
 use std::{
-    env,
+    env as std_env,
     path::{Path, PathBuf},
 };
 
 pub(crate) fn register(registry: &mut CommandRegistry) -> Result<(), String> {
     echo::register(registry)?;
+    env::register(registry)?;
     which::register(registry)?;
     inspect::register(registry)?;
     help::register(registry)?;
@@ -217,10 +219,10 @@ fn find_on_path(command: &str) -> Option<PathBuf> {
         return path.is_file().then_some(path);
     }
 
-    let paths = env::var_os("PATH")?;
+    let paths = std_env::var_os("PATH")?;
     let candidates = windows_candidates(command);
 
-    for base in env::split_paths(&paths) {
+    for base in std_env::split_paths(&paths) {
         for candidate in &candidates {
             let path = base.join(candidate);
             if path.is_file() {
@@ -239,7 +241,7 @@ fn windows_candidates(command: &str) -> Vec<String> {
         return vec![command.to_string()];
     }
 
-    let extensions = env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+    let extensions = std_env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
     let mut candidates = Vec::new();
     candidates.push(command.to_string());
 

@@ -5,7 +5,7 @@ use crate::{
     typed_args::{ArgType, ParsedArgs},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
 };
 
@@ -132,6 +132,7 @@ pub struct CommandContext<'a> {
     pub policy: &'a CapabilityPolicy,
     pub registry: &'a CommandRegistry,
     pub edit_state: &'a mut EditState,
+    pub env_vars: &'a mut HashMap<String, String>,
     pub stdin: Option<&'a str>,
     pub output_mode: OutputMode,
     pub args: ParsedArgs,
@@ -213,6 +214,7 @@ mod tests {
         output::{Output, OutputMode},
         typed_args::ParsedArgs,
     };
+    use std::collections::HashMap;
 
     struct DummyCommand(&'static str);
 
@@ -259,6 +261,7 @@ mod tests {
             policy: &policy,
             registry: &registry,
             edit_state: &mut EditState::new(),
+            env_vars: &mut HashMap::new(),
             stdin: None,
             output_mode: OutputMode::Text,
             args: ParsedArgs::default(),

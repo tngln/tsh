@@ -293,7 +293,7 @@
     - 单测覆盖常见 glob 语法
     - 集成测试覆盖递归匹配与空匹配
 
-- [ ] `T3.5` 实现 `env`、变量展开与注释
+- [x] `T3.5` 实现 `env`、变量展开与注释
   - Priority: `P1`
   - Deliverables: `parser / output / policy / process`, `framework / command`
   - Goal: 提供最小 session 级环境管理与命令行变量展开能力。
