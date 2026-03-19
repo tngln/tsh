@@ -151,7 +151,7 @@
     - 单测覆盖 UTF-8 正常读取与非 UTF-8 失败
     - 集成测试覆盖带行号读取和编码错误提示
 
-- [ ] `T2.2` 实现基础编辑原语：`write` / `insert` / `replace` / `delete`
+- [x] `T2.2` 实现基础编辑原语：`write` / `insert` / `replace` / `delete`
   - Priority: `P0`
   - Deliverables: `framework / command`, `tests / docs integration`
   - Goal: 提供 AI agent 最核心的精确文件编辑能力。
@@ -251,7 +251,7 @@
     - 集成测试覆盖文件、目录、递归与拒绝越界
     - 回归测试覆盖 `rm -r` 与 `cp -r` 的基本语义
 
-- [ ] `T3.2` 实现文件查看与元数据命令族：`head` / `tail` / `wc` / `stat` / `checksum` / `path`
+- [x] `T3.2` 实现文件查看与元数据命令族：`head` / `tail` / `wc` / `stat` / `checksum` / `path`
   - Priority: `P1`
   - Deliverables: `framework / command`, `tests / docs integration`
   - Goal: 为 agent 提供更低成本的文件查看与元数据读取入口。
@@ -265,7 +265,7 @@
     - 单测覆盖字节数、行数、路径拆解
     - 集成测试覆盖 stdin 与文件两种输入模式
 
-- [ ] `T3.3` 实现 shell 组合语法：管道、重定向、命令链接
+- [x] `T3.3` 实现 shell 组合语法：管道、重定向、命令链接
   - Priority: `P0`
   - Deliverables: `parser / output / policy / process`, `framework / command`
   - Goal: 让 builtin 能形成可组合命令流，减少外部工具依赖。

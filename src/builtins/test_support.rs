@@ -7,8 +7,11 @@ use crate::{
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) struct TestDirs {
     base: PathBuf,
@@ -21,8 +24,9 @@ impl TestDirs {
             .duration_since(UNIX_EPOCH)
             .expect("system time should be after epoch")
             .as_nanos();
+        let counter = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
 
-        let base = std::env::temp_dir().join(format!("tsh-builtins-{nonce}"));
+        let base = std::env::temp_dir().join(format!("tsh-builtins-{nonce}-{counter}"));
         let root = base.join("root");
         fs::create_dir_all(&root).expect("root directory should be created");
 

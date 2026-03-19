@@ -3,13 +3,17 @@ use crate::{
     capability::{CapabilityPolicy, display_path},
     command::CommandOutcome,
     edit_state::EditState,
-    output::{Output, OutputMode},
-    parser::{self, ParsedCommand},
+    output::OutputMode,
+    parser::{
+        self, ControlOperator, ParsedCommand, ParsedLine, ParsedPipeline, ParsedRedirect,
+        RedirectMode,
+    },
 };
 use std::{
+    fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 pub struct Shell {
@@ -17,6 +21,27 @@ pub struct Shell {
     policy: CapabilityPolicy,
     default_output_mode: OutputMode,
     edit_state: EditState,
+}
+
+#[derive(Debug)]
+struct CommandExecution {
+    rendered_output: Option<String>,
+    continue_shell: bool,
+    status: i32,
+}
+
+#[derive(Debug)]
+struct PipelineExecution {
+    rendered_output: Option<String>,
+    continue_shell: bool,
+    status: i32,
+}
+
+#[derive(Debug)]
+struct LineExecution {
+    outputs: Vec<String>,
+    continue_shell: bool,
+    status: i32,
 }
 
 impl Shell {
@@ -55,13 +80,19 @@ impl Shell {
             }
 
             let line = line.trim();
-            let Some(command) = parser::parse_line(line)? else {
+            let Some(parsed) = parser::parse_compound_line(line)? else {
                 continue;
             };
 
-            match self.execute(command) {
-                Ok(true) => {}
-                Ok(false) => break,
+            match self.execute_parsed_line(parsed) {
+                Ok(result) => {
+                    for output in result.outputs {
+                        print!("{output}");
+                    }
+                    if !result.continue_shell {
+                        break;
+                    }
+                }
                 Err(error) => eprintln!("error: {error}"),
             }
         }
@@ -69,35 +100,142 @@ impl Shell {
         Ok(())
     }
 
-    fn execute(&mut self, command: ParsedCommand) -> Result<bool, String> {
-        match builtins::execute(
-            &command,
+    fn execute_parsed_line(&mut self, line: ParsedLine) -> Result<LineExecution, String> {
+        let mut outputs = Vec::new();
+        let mut continue_shell = true;
+        let mut last_status = 0;
+
+        for segment in line.segments {
+            if should_skip_segment(segment.operator, last_status) {
+                continue;
+            }
+
+            let result = self.execute_pipeline(segment.pipeline)?;
+            if let Some(output) = result.rendered_output {
+                outputs.push(output);
+            }
+            last_status = result.status;
+
+            if !result.continue_shell {
+                continue_shell = false;
+                break;
+            }
+        }
+
+        Ok(LineExecution {
+            outputs,
+            continue_shell,
+            status: last_status,
+        })
+    }
+
+    fn execute_pipeline(&mut self, pipeline: ParsedPipeline) -> Result<PipelineExecution, String> {
+        let multiple_commands = pipeline.commands.len() > 1;
+        let mut stdin = None::<String>;
+        let mut final_output = None;
+        let mut continue_shell = true;
+        let mut status = 0;
+
+        for command in pipeline.commands {
+            let result = self.execute_command(&command, stdin.as_deref(), multiple_commands)?;
+            stdin = result.rendered_output.clone();
+            final_output = result.rendered_output;
+            continue_shell = result.continue_shell;
+            status = result.status;
+
+            if !continue_shell {
+                break;
+            }
+        }
+
+        if let Some(redirect) = pipeline.redirect {
+            self.apply_redirect(&redirect, final_output.as_deref().unwrap_or(""))?;
+            final_output = None;
+        }
+
+        Ok(PipelineExecution {
+            rendered_output: final_output,
+            continue_shell,
+            status,
+        })
+    }
+
+    fn execute_command(
+        &mut self,
+        command: &ParsedCommand,
+        stdin: Option<&str>,
+        in_pipeline: bool,
+    ) -> Result<CommandExecution, String> {
+        match builtins::execute_with_stdin(
+            command,
             &mut self.cwd,
             &self.policy,
             self.default_output_mode,
             &mut self.edit_state,
+            stdin,
         )? {
             BuiltinOutcome::Executed {
                 outcome,
                 output_mode,
-            } => match outcome {
-                CommandOutcome::Continue(output) => {
-                    self.render_output(output, output_mode)?;
-                    Ok(true)
-                }
-                CommandOutcome::Exit(output) => {
-                    self.render_output(output, output_mode)?;
-                    Ok(false)
-                }
-            },
+            } => {
+                let (continue_shell, output) = match outcome {
+                    CommandOutcome::Continue(output) => (true, output),
+                    CommandOutcome::Exit(output) => (false, output),
+                };
+
+                Ok(CommandExecution {
+                    rendered_output: output.render(output_mode)?,
+                    continue_shell,
+                    status: 0,
+                })
+            }
             BuiltinOutcome::Unhandled => {
-                self.execute_external(command)?;
-                Ok(true)
+                if in_pipeline || stdin.is_some() {
+                    return Err(format!(
+                        "external command '{}' is not supported inside builtin pipelines",
+                        command.program
+                    ));
+                }
+
+                let status = self.execute_external(command)?;
+                Ok(CommandExecution {
+                    rendered_output: None,
+                    continue_shell: true,
+                    status,
+                })
             }
         }
     }
 
-    fn execute_external(&self, command: ParsedCommand) -> Result<(), String> {
+    fn apply_redirect(&self, redirect: &ParsedRedirect, content: &str) -> Result<(), String> {
+        let path = self
+            .policy
+            .resolve_path(self.cwd.as_path(), Some(&redirect.path))?;
+        let display_path = self.display_path(&path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| {
+                format!("failed to create parent directory for '{display_path}': {error}")
+            })?;
+        }
+
+        match redirect.mode {
+            RedirectMode::Write => fs::write(&path, content.as_bytes())
+                .map_err(|error| format!("failed to write '{display_path}': {error}"))?,
+            RedirectMode::Append => {
+                let mut file = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
+                    .map_err(|error| format!("failed to open '{display_path}': {error}"))?;
+                file.write_all(content.as_bytes())
+                    .map_err(|error| format!("failed to append '{display_path}': {error}"))?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn execute_external(&self, command: &ParsedCommand) -> Result<i32, String> {
         if !self.policy.command_allowed(&command.program) {
             return Err(format!(
                 "external command '{}' is blocked by policy; set TSH_ALLOW_EXTERNAL to opt in",
@@ -108,14 +246,13 @@ impl Shell {
         let status = Command::new(&command.program)
             .args(&command.args)
             .current_dir(&self.cwd)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
             .status()
             .map_err(|error| format!("failed to run '{}': {error}", command.program))?;
 
-        if !status.success() {
-            eprintln!("process exited with status {status}");
-        }
-
-        Ok(())
+        Ok(status.code().unwrap_or(1))
     }
 
     fn display_path(&self, path: &Path) -> String {
@@ -126,11 +263,116 @@ impl Shell {
         }
     }
 
-    fn render_output(&self, output: Output, output_mode: OutputMode) -> Result<(), String> {
-        if let Some(rendered) = output.render(output_mode)? {
-            print!("{rendered}");
+    #[cfg(test)]
+    fn execute_line_for_test(&mut self, line: &str) -> Result<LineExecution, String> {
+        let parsed = parser::parse_compound_line(line)?;
+        match parsed {
+            Some(parsed) => self.execute_parsed_line(parsed),
+            None => Ok(LineExecution {
+                outputs: Vec::new(),
+                continue_shell: true,
+                status: 0,
+            }),
         }
+    }
+}
 
-        Ok(())
+fn should_skip_segment(operator: Option<ControlOperator>, last_status: i32) -> bool {
+    match operator {
+        None | Some(ControlOperator::Always) => false,
+        Some(ControlOperator::And) => last_status != 0,
+        Some(ControlOperator::Or) => last_status == 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Shell;
+    use crate::capability::CapabilityPolicy;
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TestDirs {
+        base: PathBuf,
+        root: PathBuf,
+    }
+
+    impl TestDirs {
+        fn new() -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system time should be after epoch")
+                .as_nanos();
+            let counter = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let base = std::env::temp_dir().join(format!("tsh-shell-{nonce}-{counter}"));
+            let root = base.join("root");
+            fs::create_dir_all(&root).expect("root directory should be created");
+            Self { base, root }
+        }
+    }
+
+    impl Drop for TestDirs {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.base);
+        }
+    }
+
+    fn canonical(path: &std::path::Path) -> PathBuf {
+        path.canonicalize().expect("path should canonicalize")
+    }
+
+    fn shell_for(root: &std::path::Path) -> Shell {
+        let root = canonical(root);
+        let policy = CapabilityPolicy::from_env(root.clone());
+        Shell::new(root, policy).expect("shell should be created")
+    }
+
+    #[test]
+    fn executes_builtin_pipelines() {
+        let dirs = TestDirs::new();
+        let mut shell = shell_for(&dirs.root);
+        let result = shell
+            .execute_line_for_test("echo \"alpha\\nbeta\" | wc -l")
+            .expect("pipeline should succeed");
+        assert_eq!(result.status, 0);
+        assert_eq!(result.outputs.len(), 1);
+        assert!(result.outputs[0].contains("2  stdin"));
+    }
+
+    #[test]
+    fn short_circuits_and_and_or_operators() {
+        let dirs = TestDirs::new();
+        let mut shell = shell_for(&dirs.root);
+        shell
+            .execute_line_for_test("missing && echo nope")
+            .expect_err("unknown command should fail");
+
+        let result = shell
+            .execute_line_for_test("echo ok || echo nope; echo done")
+            .expect("line should succeed");
+        assert_eq!(result.outputs.len(), 2);
+        assert!(result.outputs[0].contains("ok"));
+        assert!(result.outputs[1].contains("done"));
+    }
+
+    #[test]
+    fn redirects_and_appends_builtin_output() {
+        let dirs = TestDirs::new();
+        let mut shell = shell_for(&dirs.root);
+        shell
+            .execute_line_for_test("echo first > out.txt")
+            .expect("write redirection should succeed");
+        shell
+            .execute_line_for_test("echo second >> out.txt")
+            .expect("append redirection should succeed");
+        let content =
+            fs::read_to_string(dirs.root.join("out.txt")).expect("redirect output should exist");
+        assert_eq!(content, "first\nsecond\n");
     }
 }
