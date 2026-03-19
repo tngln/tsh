@@ -237,7 +237,7 @@
 
 ### Filesystem & Composition
 
-- [ ] `T3.1` 实现文件管理命令族：`mkdir` / `touch` / `cp` / `mv` / `rm`
+- [x] `T3.1` 实现文件管理命令族：`mkdir` / `touch` / `cp` / `mv` / `rm`
   - Priority: `P1`
   - Deliverables: `framework / command`, `tests / docs integration`
   - Goal: 提供工作区内完整的基础文件操作能力。
