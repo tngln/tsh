@@ -3,6 +3,7 @@ use crate::{
     capability::{CapabilityPolicy, display_path},
     command::CommandOutcome,
     edit_state::EditState,
+    glob::expand_command_globs,
     output::OutputMode,
     parser::{
         self, ControlOperator, ParsedCommand, ParsedLine, ParsedPipeline, ParsedRedirect,
@@ -135,9 +136,11 @@ impl Shell {
         let mut final_output = None;
         let mut continue_shell = true;
         let mut status = 0;
+        let registry = builtins::registry()?;
 
         for command in pipeline.commands {
-            let result = self.execute_command(&command, stdin.as_deref(), multiple_commands)?;
+            let expanded = expand_command_globs(&command, &self.cwd, &self.policy, &registry)?;
+            let result = self.execute_command(&expanded, stdin.as_deref(), multiple_commands)?;
             stdin = result.rendered_output.clone();
             final_output = result.rendered_output;
             continue_shell = result.continue_shell;
@@ -374,5 +377,47 @@ mod tests {
         let content =
             fs::read_to_string(dirs.root.join("out.txt")).expect("redirect output should exist");
         assert_eq!(content, "first\nsecond\n");
+    }
+
+    #[test]
+    fn expands_globs_before_running_builtins() {
+        let dirs = TestDirs::new();
+        fs::create_dir_all(dirs.root.join("src")).expect("src dir should exist");
+        fs::write(dirs.root.join("src").join("a.rs"), "aaa\n").expect("first fixture");
+        fs::write(dirs.root.join("src").join("b.rs"), "bbb\n").expect("second fixture");
+        let mut shell = shell_for(&dirs.root);
+
+        let result = shell
+            .execute_line_for_test("cat src/*.rs")
+            .expect("glob expansion should succeed");
+
+        assert_eq!(result.outputs.len(), 1);
+        assert_eq!(result.outputs[0], "aaa\nbbb\n");
+    }
+
+    #[test]
+    fn expands_recursive_globs_before_running_builtins() {
+        let dirs = TestDirs::new();
+        fs::create_dir_all(dirs.root.join("src").join("nested")).expect("nested dir should exist");
+        fs::write(dirs.root.join("src").join("nested").join("a.rs"), "aaa\n")
+            .expect("fixture should be written");
+        let mut shell = shell_for(&dirs.root);
+
+        let result = shell
+            .execute_line_for_test("cat **/*.rs")
+            .expect("recursive glob expansion should succeed");
+
+        assert_eq!(result.outputs.len(), 1);
+        assert_eq!(result.outputs[0], "aaa\n");
+    }
+
+    #[test]
+    fn reports_empty_glob_matches_consistently() {
+        let dirs = TestDirs::new();
+        let mut shell = shell_for(&dirs.root);
+        let error = shell
+            .execute_line_for_test("cat src/*.rs")
+            .expect_err("empty globs should fail");
+        assert!(error.contains("matched no paths"));
     }
 }

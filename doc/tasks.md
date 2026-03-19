@@ -279,7 +279,7 @@
     - 集成测试覆盖 `grep | wc`、失败短路和追加写入
     - 单测覆盖解析优先级与语法错误
 
-- [ ] `T3.4` 实现 glob 展开与工作区内路径扩展
+- [x] `T3.4` 实现 glob 展开与工作区内路径扩展
   - Priority: `P1`
   - Deliverables: `parser / output / policy / process`
   - Goal: 让命令可以安全地批量匹配文件，而不暴露 shell 注入面。

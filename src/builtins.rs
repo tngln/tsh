@@ -70,7 +70,7 @@ pub(crate) fn execute_with_stdin(
     })
 }
 
-fn registry() -> Result<CommandRegistry, String> {
+pub(crate) fn registry() -> Result<CommandRegistry, String> {
     let mut registry = CommandRegistry::new();
     nav::register(&mut registry)?;
     fs::register(&mut registry)?;
