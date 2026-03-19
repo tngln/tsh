@@ -42,6 +42,9 @@ impl Command for FindCommand {
     }
 
     fn run(&self, ctx: &mut CommandContext<'_>) -> Result<CommandOutcome, String> {
+        if ctx.stdin.is_some() {
+            return Err("unused stdin: find does not read stdin".to_string());
+        }
         let options = FindOptions::from_context(ctx)?;
         let entries = collect_find_entries(ctx, &options)?;
         Ok(CommandOutcome::Continue(render_find_output(
@@ -116,6 +119,7 @@ mod tests {
             crate::builtins::BuiltinOutcome::Executed {
                 outcome: CommandOutcome::Continue(Output::Value(value)),
                 output_mode,
+                ..
             } => {
                 assert_eq!(output_mode, OutputMode::Json);
                 let rendered = Output::Value(value)

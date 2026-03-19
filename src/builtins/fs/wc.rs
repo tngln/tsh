@@ -220,6 +220,7 @@ mod tests {
             crate::builtins::BuiltinOutcome::Executed {
                 outcome: CommandOutcome::Continue(Output::Table(rows)),
                 output_mode,
+                ..
             } => {
                 assert_eq!(output_mode, OutputMode::Json);
                 let rendered = Output::Table(rows)

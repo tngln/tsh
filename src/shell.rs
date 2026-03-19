@@ -210,6 +210,7 @@ impl Shell {
             BuiltinOutcome::Executed {
                 outcome,
                 output_mode,
+                exit_status,
             } => {
                 let (continue_shell, output) = match outcome {
                     CommandOutcome::Continue(output) => (true, output),
@@ -219,7 +220,7 @@ impl Shell {
                 Ok(CommandExecution {
                     rendered_output: output.render(output_mode)?,
                     continue_shell,
-                    status: 0,
+                    status: exit_status,
                 })
             }
             BuiltinOutcome::Unhandled => {
@@ -406,6 +407,29 @@ mod tests {
         assert_eq!(result.outputs.len(), 2);
         assert!(result.outputs[0].contains("ok"));
         assert!(result.outputs[1].contains("done"));
+    }
+
+    #[test]
+    fn test_builtin_controls_and_or_flow() {
+        let dirs = TestDirs::new();
+        let mut shell = shell_for(&dirs.root);
+        let result = shell
+            .execute_line_for_test("test -n value && echo ok; test -z value || echo fallback")
+            .expect("test control flow should succeed");
+        assert_eq!(
+            result.outputs,
+            vec!["ok\n".to_string(), "fallback\n".to_string()]
+        );
+    }
+
+    #[test]
+    fn commands_that_ignore_stdin_report_it() {
+        let dirs = TestDirs::new();
+        let mut shell = shell_for(&dirs.root);
+        let error = shell
+            .execute_line_for_test("echo hi | find .")
+            .expect_err("find should reject unused stdin");
+        assert!(error.contains("unused stdin"));
     }
 
     #[test]

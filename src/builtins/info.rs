@@ -4,6 +4,7 @@ mod exit;
 mod help;
 mod history;
 mod inspect;
+mod test;
 mod which;
 
 use crate::{
@@ -23,6 +24,7 @@ pub(crate) fn register(registry: &mut CommandRegistry) -> Result<(), String> {
     which::register(registry)?;
     inspect::register(registry)?;
     history::register(registry)?;
+    test::register(registry)?;
     help::register(registry)?;
     exit::register(registry)?;
     Ok(())

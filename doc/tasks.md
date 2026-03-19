@@ -335,7 +335,7 @@
     - 单测覆盖排序、去重和字段比较
     - 集成测试覆盖 `grep | sort | uniq` 和结构化过滤
 
-- [ ] `T3.8` 实现 `test` 条件原语与 stdin 消费契约收口
+- [x] `T3.8` 实现 `test` 条件原语与 stdin 消费契约收口
   - Priority: `P2`
   - Deliverables: `framework / command`, `tests / docs integration`
   - Goal: 为命令链接提供明确的真假判断入口，并统一命令是否消费 stdin 的规则。

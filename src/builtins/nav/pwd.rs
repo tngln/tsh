@@ -56,6 +56,7 @@ mod tests {
             crate::builtins::BuiltinOutcome::Executed {
                 outcome: CommandOutcome::Continue(Output::Text(text)),
                 output_mode,
+                ..
             } => {
                 assert_eq!(output_mode, OutputMode::Json);
                 assert_eq!(text, "/\n");

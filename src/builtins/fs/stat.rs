@@ -37,6 +37,9 @@ impl Command for StatCommand {
     }
 
     fn run(&self, ctx: &mut CommandContext<'_>) -> Result<CommandOutcome, String> {
+        if ctx.stdin.is_some() {
+            return Err("unused stdin: stat does not read stdin".to_string());
+        }
         let paths = ctx
             .args
             .strings("paths")
@@ -166,6 +169,7 @@ mod tests {
             crate::builtins::BuiltinOutcome::Executed {
                 outcome: CommandOutcome::Continue(Output::Value(value)),
                 output_mode,
+                ..
             } => {
                 assert_eq!(output_mode, OutputMode::Json);
                 let rendered = Output::Value(value)

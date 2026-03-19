@@ -190,6 +190,7 @@ mod tests {
             crate::builtins::BuiltinOutcome::Executed {
                 outcome: CommandOutcome::Continue(Output::Value(value)),
                 output_mode,
+                ..
             } => {
                 assert_eq!(output_mode, OutputMode::Json);
                 let rendered = Output::Value(value)

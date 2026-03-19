@@ -32,6 +32,9 @@ impl Command for PathCommand {
     }
 
     fn run(&self, ctx: &mut CommandContext<'_>) -> Result<CommandOutcome, String> {
+        if ctx.stdin.is_some() {
+            return Err("unused stdin: path does not read stdin".to_string());
+        }
         let subcommand = ctx
             .args
             .string("subcommand")
@@ -176,6 +179,7 @@ mod tests {
             crate::builtins::BuiltinOutcome::Executed {
                 outcome: CommandOutcome::Continue(Output::Value(value)),
                 output_mode,
+                ..
             } => {
                 assert_eq!(output_mode, OutputMode::Json);
                 let rendered = Output::Value(value)

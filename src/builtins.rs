@@ -24,6 +24,7 @@ pub enum BuiltinOutcome {
     Executed {
         outcome: CommandOutcome,
         output_mode: OutputMode,
+        exit_status: i32,
     },
     Unhandled,
 }
@@ -75,6 +76,7 @@ pub(crate) fn execute_with_stdin(
         edit_state,
         env_vars,
         history,
+        exit_status: 0,
         stdin,
         output_mode,
         args: parsed_args,
@@ -84,6 +86,7 @@ pub(crate) fn execute_with_stdin(
     Ok(BuiltinOutcome::Executed {
         outcome: builtin.run(&mut ctx)?,
         output_mode,
+        exit_status: ctx.exit_status,
     })
 }
 
